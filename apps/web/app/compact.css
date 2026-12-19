@@ -1,0 +1,177 @@
+.logo .brand svg {
+  width: 28px;
+  height: 34px;
+}
+dialog.proof {
+  padding: 20px;
+  color: var(--ink);
+  max-width: min(90vw, 560px);
+  white-space: normal;
+}
+dialog::backdrop {
+  background: #091022a6;
+}
+.proof img {
+  max-width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+}
+.profile .text svg {
+  width: 16px;
+}
+.overview .metric .spark {
+  width: 120px;
+  height: 44px;
+}
+@media (min-width: 1221px) {
+  main {
+    padding-top: 25px;
+    padding-bottom: 25px;
+  }
+  .station {
+    margin-bottom: 22px;
+  }
+  .hero,
+  .metric {
+    padding-block: 21px;
+    gap: 9px;
+  }
+  .nozzles,
+  .tanks {
+    padding-block: 20px;
+  }
+  .trends {
+    padding-block: 17px;
+  }
+  .recent .table-wrap {
+    margin-top: 9px;
+  }
+  .recent td {
+    padding-block: 12px;
+  }
+}
+@media (max-width: 940px) {
+  body:has(main.focused) {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .focused + .bottom {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .focused .title {
+    margin-bottom: 14px;
+  }
+  .focused .approval .title {
+    margin-bottom: 0;
+  }
+  .approval {
+    gap: 13px;
+  }
+  .approval .panel {
+    padding-block: 7px;
+  }
+  .approval dl .between {
+    padding: 9px 0;
+  }
+  .approval > .danger {
+    min-height: 42px;
+  }
+  .approval .note {
+    margin-top: 5px;
+  }
+  .approval .hero {
+    min-height: 142px;
+  }
+  .approval .hero strong {
+    margin: 6px 0;
+  }
+  .verified {
+    gap: 12px;
+  }
+  .verified > .panel:first-child {
+    gap: 10px;
+    padding-block: 13px;
+  }
+  .verified.assigned > .panel:first-child > label:has(select) {
+    display: none;
+  }
+  .verified.assigned > .panel:first-child > .between:first-child h2 {
+    display: none;
+  }
+  .verified.assigned > .panel:first-child {
+    position: relative;
+  }
+  .verified.assigned > .panel:first-child > .between:first-child {
+    position: absolute;
+    top: 11px;
+    right: 12px;
+  }
+  .verified.assigned > .panel:first-child > .between:nth-of-type(2) button {
+    padding: 0;
+    min-height: 32px;
+    width: 32px;
+    margin-top: 28px;
+    border: 0;
+  }
+  .verified.assigned .tile {
+    display: none;
+  }
+  .verified.assigned > .panel:first-child h3 {
+    max-width: 43vw;
+  }
+  .verified.assigned > .panel:first-child > label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .verified.assigned > .panel:first-child input {
+    width: 55%;
+    padding: 8px 10px;
+    min-height: 41px;
+  }
+  .verified .keypad {
+    background: none;
+    border: none;
+    box-shadow: none;
+    padding: 5px 0;
+    gap: 10px;
+  }
+  .verified .keypad h2 {
+    width: 100%;
+    text-align: center;
+    font-size: 15px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .verified .keypad .center {
+    font-size: 14px;
+  }
+  .verified .keypad .amount {
+    font-size: 51px;
+    line-height: 1.12;
+    margin-bottom: 8px;
+  }
+  .verified .keypad .primary {
+    margin-top: 6px;
+    min-height: 57px;
+  }
+  .focused .keys button {
+    min-height: 51px;
+  }
+  .sale .keypad {
+    scroll-margin-bottom: 15px;
+  }
+}
+@media (max-width: 365px) {
+  .verified.assigned > .panel:first-child h3 {
+    max-width: 40vw;
+    font-size: 14px;
+  }
+  .verified.assigned .pill {
+    font-size: 11px;
+  }
+  .verified.assigned > .panel:first-child input {
+    font-size: 14px;
+  }
+}

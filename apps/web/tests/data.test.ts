@@ -1,0 +1,258 @@
+import { describe, expect, test } from 'bun:test';
+import { decimal, litres, money, scaled } from '../app/data';
+import { Demo } from '../app/demo';
+
+const time = Date.parse('2026-12-18T17:45:00+05:30');
+function station() {
+  return new Demo('OWNER', () => time);
+}
+const cash = { productId: 'P1', nozzle: 'P1', volume: 10000, amount: 106000, method: 'CASH' };
+const credit = {
+  productId: 'D2',
+  nozzle: 'D2',
+  vehicle: 'AP 16 AB 2486',
+  volume: 50000,
+  amount: 480000,
+  method: 'CREDIT',
+};
+const initial = { id: 'demo-request' };
+
+describe('integer money and volume', () => {
+  test('uses Indian digit groups, retaining every paise', () => {
+    expect(money(18642000)).toBe('₹1,86,420');
+    expect(money(18642001)).toBe('₹1,86,420.01');
+    expect(money(10)).toBe('₹0.10');
+    expect(money(-250)).toBe('−₹2.50');
+    expect(litres(1894700)).toBe('1,894.7 L');
+    expect(litres(52083)).toBe('52.083 L');
+    expect(litres(null)).toBe('—');
+    expect(money(undefined)).toBe('—');
+  });
+  test('exact text conversion across decimal boundaries', () => {
+    for (const digits of [0, 2, 3])
+      for (const value of [0, 1, 29, 100, 5019, 99_999_999_999, Number.MAX_SAFE_INTEGER]) {
+        expect(scaled(decimal(value, digits), digits)).toBe(value);
+      }
+    for (const bad of ['1e2', '1.23.4', '+1', '-1', '0.009', '1.', '12a', '1,000', '', '90071992547409.92'])
+      expect(scaled(bad)).toBeNull();
+    expect(scaled(' 0.29 ')).toBe(29);
+    expect(scaled('52.083', 3)).toBe(52083);
+  });
+});
+
+describe('per-tab training simulation', () => {
+  test('only owners can add employees, and only admins see the roster', async () => {
+    const d = station();
+    const staff = { role: 'ATTENDANT', name: 'Demo Employee', phone: '+12025550194' } as const;
+    d.role = 'MANAGER';
+    await expect(d.call('link', staff)).rejects.toThrow('FORBIDDEN');
+    d.role = 'OWNER';
+    const { id } = await d.call('link', staff);
+    d.role = 'MANAGER';
+    expect((await d.call('state')).team?.at(-1)).toEqual({
+      id: String(id),
+      name: staff.name,
+      role: staff.role,
+    });
+    d.role = 'ATTENDANT';
+    const { team, entries } = await d.call('state');
+    expect(team).toBeUndefined();
+    expect(entries.some((e) => e.mine && e.kind === 'CHECK_IN')).toBe(true);
+  });
+  test('reports and latest transactions agree before and after a sale', async () => {
+    const d = station(),
+      s = await d.call('state');
+    expect(s.daily).toHaveLength(14);
+    expect(s.daily?.at(-1)).toEqual({
+      day: '2026-12-18',
+      sales: 18642000,
+      volume: 1894700,
+      bills: 162,
+      collections: 3480000,
+      repayments: 12,
+    });
+    expect(s.customers).toHaveLength(38);
+    expect(s.customers.reduce((sum, c) => sum + c.principal + c.interest, 0)).toBe(42850000);
+    expect(s.bills.slice(0, 4).map((b) => b.amount)).toEqual([480000, 106000, 120000, 212000]);
+    expect(new Set(s.bills.map((b) => b.id)).size).toBe(s.bills.length);
+    expect((await d.call('state', { before: s.bills[0].at })).bills[0].id).toEqual('0161');
+    s.customers[0].principal = 1;
+    expect((await d.call('state')).customers[0].principal).toBe(1680000);
+    await d.call('sale', cash);
+    const posted = await d.call('state');
+    expect(posted.daily?.at(-1)).toMatchObject({ sales: 18748000, volume: 1904700, bills: 163 });
+    expect(posted.products[0].stock).toBe(3390000);
+  });
+
+  test('does not disclose balances or allow actions across roles', async () => {
+    const d = station();
+    await expect(d.call('state', { stationId: 'not-my-station' })).rejects.toThrow('NO_ACCESS');
+    d.role = 'ATTENDANT';
+    const s = await d.call('state');
+    expect(s.customers).toHaveLength(0);
+    expect(s.bills.every((b) => b.staff === s.name)).toBe(true);
+    expect(s.daily).toBeUndefined();
+    expect(s.suppliers).toBeUndefined();
+    await expect(d.call('sale', cash)).rejects.toThrow('PRODUCT_UNAVAILABLE');
+    await expect(d.call('customer', { name: 'test' })).rejects.toThrow('FORBIDDEN');
+    await expect(d.call('decide', { ...initial, approve: true })).rejects.toThrow('FORBIDDEN');
+    d.role = 'DRIVER';
+    const driver = await d.call('state');
+    expect(driver.bills.every((b) => b.driverId === driver.drivers[0].id)).toBe(true);
+    expect(driver.customers.length + driver.entries.length + driver.shifts.length).toBe(0);
+    expect(driver.products.every((p) => p.stock === null)).toBe(true);
+    await expect(d.call('decide', { ...initial, approve: true })).rejects.toThrow('FORBIDDEN');
+    await expect(d.call('lookup', { token: d.driverToken })).rejects.toThrow('FORBIDDEN');
+    d.role = 'CUSTOMER';
+    const customer = await d.call('state');
+    expect(customer.customers).toHaveLength(1);
+    expect(customer.entries.every((e) => e.reference === null)).toBe(true);
+    await expect(d.call('sale', cash)).rejects.toThrow('FORBIDDEN');
+  });
+
+  test('rotates QR, reserves a single fill and only bills the actual amount', async () => {
+    const d = station();
+    d.role = 'DRIVER';
+    const old = d.driverToken;
+    const { token } = await d.call('issue_qr', { key: 'rotate' });
+    expect(token).toMatch(/^[a-f0-9]{64}$/);
+    await expect(d.call('issue_qr', { key: 'rotate' })).rejects.toThrow('ROTATE_QR');
+    d.role = 'ATTENDANT';
+    await expect(d.call('lookup', { token: old })).rejects.toThrow('QR_INVALID');
+    const account = await d.call('lookup', { token });
+    expect(account).toMatchObject({ name: 'Kiran Logistics', driver: 'Arjun Rao', available: 3320000 });
+    const { id } = await d.call('request', { ...credit, token, amount: 500000 });
+    await expect(d.call('start_fill', { id })).rejects.toThrow('REQUEST_UNAVAILABLE');
+    d.role = 'CUSTOMER';
+    await d.call('decide', { id, approve: true });
+    expect((await d.call('state')).customers[0].available).toBe(2820000);
+    d.role = 'OWNER';
+    await d.call('price', { productId: 'D2', rate: 10100 });
+    await expect(d.call('start_fill', { id })).rejects.toThrow('FORBIDDEN');
+    d.role = 'ATTENDANT';
+    await d.call('start_fill', { id });
+    const bill = { ...credit, requestId: id, key: 'make-bill' };
+    await expect(d.call('sale', { ...bill, amount: 500001 })).rejects.toThrow('APPROVAL_REQUIRED');
+    await expect(d.call('sale', { ...bill, vehicle: 'OTHER' })).rejects.toThrow('APPROVAL_REQUIRED');
+    await expect(d.call('sale', { ...bill, volume: 50010 })).rejects.toThrow('PRICE_OR_STOCK');
+    const first = await d.call('sale', bill);
+    expect(await d.call('sale', bill)).toEqual(first);
+    await expect(d.call('sale', { ...bill, amount: 480001 })).rejects.toThrow('KEY_CONFLICT');
+    await expect(d.call('sale', { ...bill, key: 'other' })).rejects.toThrow('APPROVAL_REQUIRED');
+    d.role = 'CUSTOMER';
+    const s = await d.call('state');
+    expect(s.customers[0]).toMatchObject({ principal: 2160000, available: 2840000 });
+    expect(s.bills[0]).toMatchObject({ approvedAmount: 500000, rate: 9600, amount: 480000, requestId: id });
+  });
+
+  test('approval expires five minutes after requesting and holds through dispensing', async () => {
+    let now = time;
+    const d = new Demo('CUSTOMER', () => now);
+    await d.call('decide', { ...initial, approve: true });
+    now += 272000;
+    const s = await d.call('state');
+    expect(s.requests[0].status).toBe('EXPIRED');
+    expect(s.customers[0].available).toBe(3320000);
+    d.role = 'ATTENDANT';
+    await expect(d.call('start_fill', initial)).rejects.toThrow('REQUEST_EXPIRED');
+    const { id } = await d.call('request', { ...credit, token: d.customerToken });
+    d.role = 'CUSTOMER';
+    await d.call('decide', { id, approve: true });
+    d.role = 'ATTENDANT';
+    await d.call('start_fill', { id });
+    now += 301000;
+    await expect(d.call('close_shift', { id: 'demo-shift', cash: 0, closing: 26000000 })).rejects.toThrow(
+      'ACTIVE_FILL',
+    );
+    d.role = 'CUSTOMER';
+    expect((await d.call('state')).customers[0].available).toBe(2840000);
+    d.role = 'MANAGER';
+    await expect(d.call('cancel_fill', { id })).rejects.toThrow('REASON_REQUIRED');
+    await d.call('cancel_fill', { id, label: 'Pump not started' });
+    d.role = 'CUSTOMER';
+    expect((await d.call('state')).customers[0].available).toBe(3320000);
+  });
+
+  test('digital references are shared by bills and repayments; failed attempts leave no traces', async () => {
+    const d = station();
+    const customerId = (await d.call('state')).customers[0].id;
+    const payment = { method: 'UPI', principal: 20000, customerId, reference: 'UPI-NEW' };
+    await expect(d.call('repay', { ...payment, interest: 1 })).rejects.toThrow('INVALID_REPAYMENT');
+    await d.call('repay', payment);
+    await expect(d.call('sale', { ...cash, method: 'UPI', reference: 'upi-new' })).rejects.toThrow(
+      'DUPLICATE_REFERENCE',
+    );
+    const s = await d.call('state');
+    expect(s.customers[0].principal).toBe(1660000);
+    expect(s.daily?.at(-1)).toMatchObject({ collections: 3500000, repayments: 13, bills: 162 });
+  });
+
+  test('no day close with open shifts; a short till requires owner review', async () => {
+    const d = station();
+    await expect(d.call('entry', { kind: 'DAY_CLOSE' })).rejects.toThrow('DAY_PENDING');
+    d.role = 'ATTENDANT';
+    await d.call('close_shift', { id: 'demo-shift', cash: 1830000, closing: 25225000 });
+    d.role = 'MANAGER';
+    const s = await d.call('state');
+    expect(s.shifts[0]).toMatchObject({ status: 'SUBMITTED', expectedCash: 1850000, expectedMeter: 25225000 });
+    await expect(d.call('verify_shift', { id: 'demo-shift' })).rejects.toThrow('OWNER_REQUIRED');
+    d.role = 'OWNER';
+    await d.call('verify_shift', { id: 'demo-shift' });
+    await d.call('entry', { kind: 'DAY_CLOSE' });
+    await expect(d.call('sale', cash)).rejects.toThrow('DAY_CLOSED');
+    await d.call('entry', { kind: 'DISPUTE', label: 'Review D2 discrepancy' });
+  });
+
+  test('opening a shift, recording attendance and verifying a balanced drawer', async () => {
+    const d = station();
+    await d.call('entry', { kind: 'CHECK_IN' });
+    await expect(d.call('entry', { kind: 'CHECK_IN' })).rejects.toThrow('ATTENDANCE_ORDER');
+    const { id } = await d.call('open_shift', { nozzle: 'P1', opening: 0, float: 10000 });
+    await d.call('sale', cash);
+    await d.call('entry', { kind: 'EXPENSE', label: 'Cleaning', amount: 1000 });
+    await d.call('close_shift', { id, cash: 115000, closing: 10000 });
+    await d.call('entry', { kind: 'CHECK_OUT' });
+    d.role = 'MANAGER';
+    await d.call('verify_shift', { id });
+    expect((await d.call('state')).shifts[0].status).toBe('CLOSED');
+  });
+
+  test('station settings, driver limits and supplier balances follow role permissions', async () => {
+    const d = station();
+    const account = (await d.call('state')).customers[0];
+    await d.call('policy', { limit: 10000 });
+    await d.call('terms', { customerId: account.id, limit: 2000000, rateBps: 500, dueDays: 15, graceDays: 2 });
+    d.role = 'CUSTOMER';
+    await expect(d.call('decide', { ...initial, approve: true })).rejects.toThrow('INSUFFICIENT_CREDIT');
+    const { id } = await d.call('driver', {
+      customerId: account.id,
+      name: 'Demo Driver',
+      phone: '+12025550175',
+    });
+    await d.call('toggle_driver', { id, active: false });
+    d.role = 'MANAGER';
+    await expect(d.call('customer', { name: 'Sample', phone: '+12025550176', limit: 20000 })).rejects.toThrow(
+      'MANAGER_LIMIT',
+    );
+    await d.call('customer', { name: 'Sample', phone: '+12025550176', limit: 10000 });
+    await d.call('link', { role: 'CUSTOMER', phone: '+12025550176' });
+    await expect(d.call('link', { role: 'CUSTOMER', phone: '+12025550176' })).rejects.toThrow(
+      'EXISTING_MEMBERSHIP',
+    );
+    await d.call('entry', {
+      kind: 'PURCHASE',
+      label: 'Depot',
+      productId: 'P2',
+      volume: 200000,
+      amount: 1500000,
+    });
+    await d.call('entry', { kind: 'SUPPLIER_PAYMENT', label: 'depot', amount: 1100000 });
+    await expect(d.call('entry', { kind: 'SUPPLIER_PAYMENT', label: 'Depot', amount: 400001 })).rejects.toThrow(
+      'SUPPLIER_OVERPAYMENT',
+    );
+    const state = await d.call('state');
+    expect(state.suppliers?.find((x) => x.name.toLowerCase() === 'depot')?.due).toBe(400000);
+    expect(state.products[1].stock).toBe(3600000);
+    expect(state.drivers.find((x) => x.id === id)?.active).toBe(false);
+  });
+});

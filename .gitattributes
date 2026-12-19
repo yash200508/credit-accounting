@@ -1,0 +1,8 @@
+*.pdf binary
+*.zip binary
+*.otf binary
+*.ttf binary
+*.woff2 binary
+*.png binary
+# Keep the standalone bundle byte-for-byte identical on Windows and Unix.
+output/demo/Bunkwise.html -text -diff linguist-generated=true

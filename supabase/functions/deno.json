@@ -1,0 +1,9 @@
+{
+  "compilerOptions": { "strict": true },
+  "imports": {
+    "postgres": "npm:postgres@3.4.7",
+    "standardwebhooks": "npm:standardwebhooks@1.0.0"
+  },
+  "lock": "./deno.lock",
+  "tasks": { "test": "deno test --cached-only ./tests" }
+}

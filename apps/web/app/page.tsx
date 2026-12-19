@@ -1,0 +1,547 @@
+'use client';
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  Bell,
+  Languages,
+  Moon,
+  Sun,
+  ChevronDown,
+  Menu,
+  X,
+  LayoutGrid,
+  ReceiptText,
+  Users,
+  ChartNoAxesCombined,
+  ScanLine,
+  Clock3,
+  QrCode,
+  UserRound,
+  RefreshCw,
+  AlertTriangle,
+} from 'lucide-react';
+import { App, Brand, initials, roles, label, tr, type View, type Route, type Lang, type Mode } from './kit';
+import type { Role, State, Payload } from './data';
+import type { Demo } from './demo';
+import { Login, message } from './auth';
+import { Overview } from './overview';
+import { Sale, Requests, RequestDetail, Receipt, Sales, MyQR } from './sale';
+import { Accounts, Account, BookForm, Payments } from './accounts';
+import { Stock, Shifts, Reports, Team, Settings, Expenses } from './ops';
+
+const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === '1';
+const initial: Route = { view: 'home' };
+const pages = {
+  home: Overview,
+  sales: Sales,
+  accounts: Accounts,
+  account: Account,
+  stock: Stock,
+  shifts: Shifts,
+  reports: Reports,
+  sale: Sale,
+  scan: Sale,
+  fill: Sale,
+  request: RequestDetail,
+  requests: Requests,
+  receipt: Receipt,
+  qr: MyQR,
+  settings: Settings,
+  form: BookForm,
+  repay: BookForm,
+  expenses: Expenses,
+  team: Team,
+  payments: Payments,
+};
+type Feed = 'bills' | 'entries' | 'shifts';
+export default function Station() {
+  const [lang, setLang] = useState<Lang>('en'),
+    [mode, setMode] = useState<Mode>('system'),
+    [night, setNight] = useState(false);
+  const [s, update] = useState<State | null>(null),
+    [path, routeTo] = useState<Route[]>([initial]),
+    [menu, open] = useState(false);
+  const [ready, init] = useState(false),
+    [signed, login] = useState(false),
+    [busy, working] = useState(false);
+  const [notice, notify] = useState({ msg: '', bad: false }),
+    [qr, setQr] = useState(''),
+    [offline, setOffline] = useState(false);
+  const demo = useRef<Demo | null>(null),
+    client = useRef<SupabaseClient | null>(null),
+    station = useRef(''),
+    seq = useRef(0),
+    lock = useRef(false),
+    keys = useRef(new Map<string, string>());
+  const moreFlags = useRef(new Set<Feed>()),
+    user = useRef(''),
+    lng = useRef(lang);
+  const dark = mode === 'dark' || (mode === 'system' && night),
+    t = tr(lang),
+    route = path.at(-1)!;
+  useEffect(() => {
+    const m = matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setNight(m.matches);
+    sync();
+    m.addEventListener('change', sync);
+    const online = () => setOffline(!navigator.onLine);
+    online();
+    window.addEventListener('online', online);
+    window.addEventListener('offline', online);
+    setLang(localStorage.getItem('lang') === 'te' ? 'te' : 'en');
+    const pref = localStorage.getItem('mode');
+    if (pref === 'dark' || pref === 'light') setMode(pref);
+    let active = true,
+      disconnect = () => {};
+    async function connect() {
+      if (demoMode) {
+        const { Demo } = await import('./demo');
+        if (!active) return;
+        demo.current = new Demo();
+        login(true);
+      } else {
+        const url = process.env.NEXT_PUBLIC_SUPABASE_URL,
+          key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+        if (
+          url &&
+          key?.startsWith('sb_publishable_') &&
+          URL.canParse(url) &&
+          (new URL(url).protocol === 'https:' || ['localhost', '127.0.0.1'].includes(new URL(url).hostname))
+        ) {
+          const api = (client.current = createClient(url, key, { auth: { detectSessionInUrl: false } }));
+          const { data } = api.auth.onAuthStateChange((event, session) => {
+            if (!active) return;
+            if (
+              event === 'SIGNED_OUT' ||
+              (session?.user.id && user.current && session.user.id !== user.current)
+            ) {
+              reset();
+              login(false);
+            }
+            user.current = session?.user.id || '';
+            if (event === 'INITIAL_SESSION') login(!!session);
+          });
+          disconnect = () => data.subscription.unsubscribe();
+        }
+      }
+      if (active) init(true);
+    }
+    void connect();
+    if (!demoMode && process.env.NODE_ENV === 'production' && 'serviceWorker' in navigator)
+      void navigator.serviceWorker.register('/sw.js').catch(() => {});
+    return () => {
+      active = false;
+      disconnect();
+      m.removeEventListener('change', sync);
+      window.removeEventListener('online', online);
+      window.removeEventListener('offline', online);
+    };
+  }, []);
+  useEffect(() => {
+    lng.current = lang;
+    document.documentElement.lang = lang;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    if (ready) {
+      localStorage.setItem('mode', mode);
+      localStorage.setItem('lang', lang);
+    }
+  }, [ready, lang, mode, dark]);
+  useEffect(() => {
+    if (!notice.msg || notice.bad) return;
+    const id = setTimeout(() => notify({ msg: '', bad: false }), 3300);
+    return () => clearTimeout(id);
+  }, [notice]);
+  function toast(msg: string, bad = false) {
+    notify({ msg, bad });
+  }
+  function reset() {
+    seq.current++;
+    station.current = '';
+    keys.current.clear();
+    setQr('');
+    routeTo([initial]);
+    update(null);
+    toast('');
+    open(false);
+  }
+  const call = useCallback(async (action: string, payload: Payload) => {
+    if (demo.current) return await demo.current.call(action, payload);
+    if (!navigator.onLine || !client.current) throw Error('offline');
+    const { data, error } = await client.current.rpc('bunk', { action, payload });
+    if (error) throw error;
+    return data;
+  }, []);
+  const refresh = useCallback(
+    async (quiet = false) => {
+      const current = ++seq.current;
+      try {
+        const next = (await call('state', station.current ? { stationId: station.current } : {})) as State;
+        if (current !== seq.current) return;
+        if (!next.stationId || !roles.includes(next.role)) throw Error('BUNK_NO_ACCESS');
+        station.current = next.stationId;
+        moreFlags.current = new Set(
+          (['bills', 'entries', 'shifts'] as Feed[]).filter((k) => next[k].length >= 300),
+        );
+        update(next);
+        if (!quiet) toast('');
+      } catch (e) {
+        if (current === seq.current) {
+          if (/BUNK_NO_ACCESS|JWT expired/.test(String((e as Error)?.message))) reset();
+          toast(message(e, tr(lng.current)), true);
+        }
+      }
+    },
+    [call],
+  );
+  useEffect(() => {
+    if (signed) void refresh();
+  }, [signed, refresh]);
+  useEffect(() => {
+    if (!signed || demoMode || !s) return;
+    // Only fetch while waiting for a decision or looking at the approval inbox.
+    const poll =
+      route.view === 'request' ||
+      route.view === 'requests' ||
+      (s.role === 'CUSTOMER' && ['home', 'qr'].includes(route.view));
+    if (!poll) return;
+    const id = setInterval(
+      () => {
+        if (!lock.current && !document.hidden && navigator.onLine) void refresh(true);
+      },
+      route.view === 'request' ? 6000 : 25000,
+    );
+    return () => clearInterval(id);
+  }, [s, route, signed, refresh]);
+  function go(view: View, id?: string, extra?: string) {
+    open(false);
+    routeTo((p) => (view === 'home' ? [initial] : [...p.slice(-16), { view, id, extra }]));
+    window.scrollTo(0, 0);
+  }
+  function back() {
+    routeTo((p) => (p.length > 1 ? p.slice(0, -1) : [initial]));
+    window.scrollTo(0, 0);
+  }
+  async function run(a: string, p: Payload = {}): Promise<Payload | null> {
+    if (!s || lock.current) return null;
+    lock.current = true;
+    working(true);
+    toast('');
+    const who = s.userId,
+      st = s.stationId;
+    const payload: Payload = { ...p, stationId: st },
+      fingerprint = JSON.stringify([who, a, payload]);
+    if (a !== 'lookup') {
+      if (a === 'issue_qr' || !keys.current.has(fingerprint))
+        keys.current.set(fingerprint, crypto.randomUUID());
+      payload.key = keys.current.get(fingerprint);
+    }
+    try {
+      const result = await call(a, payload);
+      keys.current.delete(fingerprint);
+      if (st !== station.current) return null;
+      if (a !== 'lookup') {
+        toast(t('Saved', 'సేవ్ అయింది'));
+        await refresh(true);
+      }
+      return result;
+    } catch (e) {
+      toast(message(e, t), true);
+      return null;
+    } finally {
+      working(false);
+      lock.current = false;
+    }
+  }
+  async function more(kind: Feed) {
+    if (!s || lock.current) return;
+    const last = s[kind].at(-1);
+    if (!last) return;
+    const version = ++seq.current;
+    lock.current = true;
+    working(true);
+    try {
+      const page = (await call('state', { stationId: station.current, before: last.at })) as State;
+      if (version === seq.current && s.userId === page.userId && s.role === page.role) {
+        if (page[kind].length < 300) moreFlags.current.delete(kind);
+        update({ ...s, [kind]: [...s[kind], ...page[kind]] });
+      }
+    } catch (e) {
+      toast(message(e, t), true);
+    } finally {
+      lock.current = false;
+      working(false);
+    }
+  }
+  const toggleLang = () => setLang(lang === 'en' ? 'te' : 'en'),
+    theme = () => setMode(dark ? 'light' : 'dark');
+  async function logout() {
+    const st = station.current;
+    reset();
+    login(false);
+    const api = client.current;
+    if (api && st)
+      await api.rpc('bunk_notifications', {
+        action: 'preferences',
+        payload: { stationId: st, clearPush: true },
+      });
+    await api?.auth.signOut({ scope: 'local' });
+  }
+  if (!ready)
+    return (
+      <div className="center loading">
+        <Brand />
+      </div>
+    );
+  if (!signed)
+    return (
+      <Login
+        client={client.current}
+        t={t}
+        language={toggleLang}
+        dark={dark}
+        theme={theme}
+        ready={() => login(true)}
+      />
+    );
+  if (!s)
+    return (
+      <div className="center loading stack">
+        <Brand />
+        {notice.msg && (
+          <>
+            <p role="alert">{notice.msg}</p>
+            <button onClick={() => void refresh()}>{t('Retry', 'మళ్ళీ ప్రయత్నించండి')}</button>
+            <button onClick={demoMode ? () => window.location.reload() : logout}>
+              {demoMode ? t('Reset demo', 'డెమో రీసెట్') : t('Sign out', 'లాగ్ అవుట్')}
+            </button>
+          </>
+        )}
+      </div>
+    );
+  const owner = s.role === 'OWNER',
+    admin = owner || s.role === 'MANAGER',
+    staff = admin || s.role === 'ATTENDANT';
+  const nav: [View, string, typeof LayoutGrid][] = [
+    [
+      'home',
+      staff ? t('Station', 'స్టేషన్') : s.role === 'DRIVER' ? t('Home', 'ముఖ్య పేజీ') : t('My account', 'నా ఖాతా'),
+      LayoutGrid,
+    ],
+    ['sales', staff ? t('Sales', 'అమ్మకాలు') : t('My bills', 'నా బిల్లులు'), ReceiptText],
+    admin
+      ? ['accounts', t('Accounts', 'ఖాతాలు'), Users]
+      : staff
+        ? ['scan', t('Scan QR', 'స్కాన్'), ScanLine]
+        : ['qr', t('My QR', 'నా QR'), QrCode],
+    admin
+      ? ['reports', t('Reports', 'నివేదికలు'), ChartNoAxesCombined]
+      : staff
+        ? ['shifts', t('My shift', 'నా షిఫ్ట్'), Clock3]
+        : ['requests', t('Requests', 'అభ్యర్థనలు'), Clock3],
+  ];
+  const tabs: [View, string, typeof LayoutGrid][] = admin
+    ? [
+        ...nav.slice(0, 3),
+        ['stock', t('Stock', 'నిల్వ'), LayoutGrid],
+        ['shifts', t('Shifts', 'షిఫ్టులు'), Clock3],
+        nav[3],
+      ]
+    : nav;
+  const renderTabs = (items: typeof nav) =>
+    items.map(([v, n, Icon]) => (
+      <button key={v} className={route.view === v ? 'selected' : ''} onClick={() => go(v)}>
+        <Icon />
+        {n}
+      </button>
+    ));
+  const Page = pages[route.view],
+    pending = s.requests.filter((q) => ['PENDING', 'APPROVED', 'DISPENSING'].includes(q.status));
+  const pref = (
+    <>
+      <div className="switch">
+        <button aria-label="Light" aria-pressed={!dark} onClick={() => setMode('light')}>
+          <Sun />
+        </button>
+        <button aria-label="Dark" aria-pressed={dark} onClick={() => setMode('dark')}>
+          <Moon />
+        </button>
+      </div>
+      <button className="language text" onClick={toggleLang}>
+        <Languages />
+        {lang === 'en' ? 'EN' : 'తె'}
+        <ChevronDown size={14} />
+      </button>
+    </>
+  );
+  const choose = demoMode && (
+    <select
+      aria-label="Demo role"
+      className="demo"
+      disabled={busy}
+      value={s.role}
+      onChange={(e) => {
+        demo.current!.role = e.target.value as Role;
+        reset();
+        void refresh();
+      }}
+    >
+      {roles.map((r) => (
+        <option value={r} key={r}>
+          {t('Demo', 'డెమో')} · {label(t, r)}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <App.Provider
+      value={{
+        s,
+        t,
+        route,
+        go,
+        lang,
+        run,
+        client: client.current,
+        back,
+        toast,
+        busy,
+        refresh: () => void refresh(),
+        more,
+        hasMore: (k) => moreFlags.current.has(k),
+        admin,
+        staff,
+        owner,
+        qr,
+        setQr,
+        mode,
+        setMode,
+        toggleLang,
+        logout,
+        demoToken: demo.current?.driverToken,
+      }}
+    >
+      <header>
+        <div className="top">
+          <button className="text logo" onClick={() => go('home')}>
+            <Brand />
+          </button>
+          <nav>{renderTabs(tabs)}</nav>
+          <div className="headTools">{pref}</div>
+          <button className="text bell" aria-label={t('Requests', 'అభ్యర్థనలు')} onClick={() => go('requests')}>
+            <Bell />
+            {pending.length > 0 && <i />}
+          </button>
+          <div className="profile inline">
+            <button
+              className="text"
+              aria-label={t('Profile', 'ప్రొఫైల్')}
+              aria-expanded={menu}
+              onClick={() => open(!menu)}
+            >
+              <span className="avatar">{initials(s.name)}</span>
+            </button>
+            <div>
+              <button className="text" onClick={() => open(!menu)}>
+                <b>{s.name}</b>
+              </button>
+              {choose || <small>{label(t, s.role)}</small>}
+            </div>
+            <button className="text" aria-label={t('Menu', 'మెనూ')} onClick={() => open(!menu)}>
+              <ChevronDown size={16} />
+            </button>
+          </div>
+          <button className="text mobile" onClick={() => open(!menu)} aria-label={t('Menu', 'మెనూ')}>
+            <Menu />
+          </button>
+        </div>
+      </header>
+      {menu && (
+        <>
+          <button className="backdrop" aria-label="Close" onClick={() => open(false)} />
+          <aside className="panel stack">
+            <div className="between">
+              <div>
+                <b>{s.name}</b>
+                <small>
+                  {label(t, s.role)} · {s.station}
+                </small>
+              </div>
+              <button className="icon" onClick={() => open(false)}>
+                <X />
+              </button>
+            </div>
+            <div className="mobile inline">{pref}</div>
+            {demoMode && <div className="mobile">{choose}</div>}
+            {s.stations.length > 1 && (
+              <select
+                aria-label="Station"
+                value={s.stationId}
+                onChange={(e) => {
+                  reset();
+                  station.current = e.target.value;
+                  void refresh();
+                }}
+              >
+                {s.stations.map((v) => (
+                  <option value={v.id} key={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button onClick={() => go('settings')}>
+              <UserRound />
+              {t('Settings & alerts', 'సెట్టింగ్‌లు, హెచ్చరికలు')}
+            </button>
+            {admin && (
+              <>
+                <button onClick={() => go('team')}>{t('Team & access', 'సిబ్బంది, అనుమతులు')}</button>
+                <button onClick={() => go('expenses')}>
+                  {t('Expenses & suppliers', 'ఖర్చులు, సరఫరాదారులు')}
+                </button>
+                <button onClick={() => go('stock')}>{t('Fuel stock', 'ఇంధన నిల్వ')}</button>
+                <button onClick={() => go('shifts')}>{t('Shifts', 'షిఫ్టులు')}</button>
+              </>
+            )}
+            {staff && (
+              <button onClick={() => go('scan', undefined, 'repay')}>
+                {t('Collect via QR', 'QR చెల్లింపు')}
+              </button>
+            )}
+            <button
+              onClick={() => {
+                open(false);
+                void refresh();
+              }}
+            >
+              <RefreshCw />
+              {t('Refresh', 'రిఫ్రెష్')}
+            </button>
+            {
+              <button onClick={demoMode ? () => window.location.reload() : logout}>
+                {demoMode ? t('Reset demo', 'డెమో రీసెట్') : t('Sign out', 'లాగ్ అవుట్')}
+              </button>
+            }
+          </aside>
+        </>
+      )}
+      <main
+        className={['sale', 'scan', 'request', 'fill', 'receipt'].includes(route.view) ? 'focused' : ''}
+        key={s.userId + s.stationId + JSON.stringify(route)}
+      >
+        {offline && !demoMode && (
+          <p className="warning">{t('Offline. Reconnect before posting.', 'ఇంటర్నెట్ కనెక్షన్ అవసరం.')}</p>
+        )}
+        <Page />
+      </main>
+      <nav className="bottom">{renderTabs(nav)}</nav>
+      {notice.msg && (
+        <button role="alert" className={'toast ' + (notice.bad ? 'bad' : '')} onClick={() => toast('')}>
+          {notice.bad && <AlertTriangle />}
+          {notice.msg}
+          <X size={17} />
+        </button>
+      )}
+    </App.Provider>
+  );
+}

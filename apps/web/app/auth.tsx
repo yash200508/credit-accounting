@@ -1,0 +1,203 @@
+import { useState, type FormEvent } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { Brand, type T } from './kit';
+import { Languages, Moon, Sun } from 'lucide-react';
+export function Login({
+  client,
+  t,
+  dark,
+  language,
+  theme,
+  ready,
+}: {
+  client: SupabaseClient | null;
+  t: T;
+  dark: boolean;
+  language: () => void;
+  theme: () => void;
+  ready: () => void;
+}) {
+  const [step, set] = useState<'sign' | 'verify' | 'otp' | 'reset'>('sign');
+  const [phone, change] = useState(''),
+    [password, pw] = useState(''),
+    [code, otp] = useState(''),
+    [msg, show] = useState(''),
+    [busy, lock] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!client || busy) return;
+    lock(true);
+    show('');
+    const digits = phone.replace(/[ ()-]/g, ''),
+      number = /^\d{10}$/.test(digits) ? '+91' + digits : digits;
+    try {
+      if (step === 'sign') {
+        const { error } = await client.auth.signInWithPassword({ phone: number, password });
+        if (error) throw error;
+        ready();
+      }
+      if (step === 'verify') {
+        const { error } = await client.auth.signInWithOtp({
+          phone: number,
+          options: { shouldCreateUser: true },
+        });
+        if (error) throw error;
+        set('otp');
+      }
+      if (step === 'otp') {
+        const { error } = await client.auth.verifyOtp({ phone: number, token: code, type: 'sms' });
+        if (error) throw error;
+        pw('');
+        set('reset');
+      }
+      if (step === 'reset') {
+        const { error } = await client.auth.updateUser({ password });
+        if (error) throw error;
+        ready();
+      }
+    } catch {
+      show(
+        t(
+          'Could not continue. Check your details and connection, then try again.',
+          'వివరాలు, కనెక్షన్ తనిఖీ చేసి మళ్ళీ ప్రయత్నించండి.',
+        ),
+      );
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <div className="login">
+      <div className="between">
+        <Brand />
+        <div className="inline">
+          <button onClick={language}>
+            <Languages />
+            {t('తెలుగు', 'English')}
+          </button>
+          <button onClick={theme} aria-label={t('Theme', 'థీమ్')}>
+            {dark ? <Sun /> : <Moon />}
+          </button>
+        </div>
+      </div>
+      <form className="panel stack" onSubmit={submit}>
+        <h1>
+          {step === 'sign'
+            ? t('Sign in', 'లాగిన్')
+            : step === 'reset'
+              ? t('Set password', 'పాస్‌వర్డ్ పెట్టండి')
+              : t('Verify phone', 'ఫోన్ ధృవీకరణ')}
+        </h1>
+        {!client ? (
+          <p>{t('Station connection is not configured.', 'స్టేషన్ కనెక్షన్ అమర్చలేదు.')}</p>
+        ) : (
+          <>
+            {step !== 'reset' && (
+              <label>
+                {t('Phone number', 'ఫోన్ నంబర్')}
+                <input
+                  required
+                  type="tel"
+                  autoComplete="tel"
+                  value={phone}
+                  readOnly={step === 'otp'}
+                  onChange={(e) => change(e.target.value)}
+                />
+              </label>
+            )}
+            {(step === 'sign' || step === 'reset') && (
+              <label>
+                {t('Password', 'పాస్‌వర్డ్')}
+                <input
+                  required
+                  type="password"
+                  autoComplete={step === 'sign' ? 'current-password' : 'new-password'}
+                  minLength={step === 'reset' ? 8 : 1}
+                  value={password}
+                  onChange={(e) => pw(e.target.value)}
+                />
+              </label>
+            )}
+            {step === 'otp' && (
+              <label>
+                {t('Verification code', 'ధృవీకరణ కోడ్')}
+                <input
+                  required
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={code}
+                  onChange={(e) => otp(e.target.value)}
+                />
+              </label>
+            )}
+            {step === 'verify' && (
+              <p>
+                {t(
+                  'For first access or recovery. Your station must link your verified number.',
+                  'మొదటి లాగిన్ లేదా పాస్‌వర్డ్ మార్పు కోసం. స్టేషన్ మీ నంబరును ఖాతాకు జత చేయాలి.',
+                )}
+              </p>
+            )}
+            <button className="primary" disabled={busy}>
+              {step === 'sign'
+                ? t('Sign in', 'లాగిన్')
+                : step === 'verify'
+                  ? t('Send verification code', 'కోడ్ పంపండి')
+                  : t('Continue', 'కొనసాగించు')}
+            </button>
+            {step !== 'reset' && (
+              <button
+                className="text"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  show('');
+                  set(step === 'sign' ? 'verify' : 'sign');
+                }}
+              >
+                {step === 'sign'
+                  ? t('First login or forgot password?', 'మొదటి లాగినా లేదా పాస్‌వర్డ్ మర్చిపోయారా?')
+                  : t('Back to sign in', 'లాగిన్‌కు వెళ్ళండి')}
+              </button>
+            )}
+            {msg && (
+              <p className="danger" role="alert">
+                {msg}
+              </p>
+            )}
+          </>
+        )}
+      </form>
+    </div>
+  );
+}
+export function message(err: unknown, t: T) {
+  const reason = String((err as { message?: string })?.message);
+  if (/BUNK_NO_ACCESS/.test(reason))
+    return t(
+      'No station linked. Ask the owner to link your verified phone.',
+      'స్టేషన్ జత కాలేదు. మీ ఫోన్ నంబరును జత చేయమని యజమానిని అడగండి.',
+    );
+  if (/PRICE_OR_STOCK|PRODUCT_UNAVAILABLE|capacity/.test(reason))
+    return t('Check available stock, price and assigned nozzle.', 'నిల్వ, ధర, నాజిల్ తనిఖీ చేయండి.');
+  if (/BUNK_QR_INVALID|ROTATE_QR/.test(reason))
+    return t('Use a valid, active QR code.', 'చెల్లుబాటు అయ్యే QR కోడ్ వాడండి.');
+  if (/INSUFFICIENT_CREDIT|DRIVER_LIMIT|MANAGER_LIMIT/.test(reason))
+    return t('Amount exceeds the permitted limit.', 'మొత్తం అనుమతి పరిమితి దాటింది.');
+  if (/SHIFT_REQUIRED/.test(reason)) return t('Open your nozzle shift first.', 'ముందు మీ షిఫ్ట్ ప్రారంభించండి.');
+  if (/DAY_CLOSED/.test(reason)) return t('This business day is closed.', 'ఈ రోజు లావాదేవీలు ముగిశాయి.');
+  if (/DAY_PENDING|ACTIVE_FILL/.test(reason))
+    return t('Finish active fills and shifts first.', 'అన్ని పెండింగ్ లావాదేవీలు, షిఫ్టులు ముగించండి.');
+  if (/REQUEST_|APPROVAL/.test(reason))
+    return t('Approval unavailable. Refresh and check the timer.', 'అనుమతి అందుబాటులో లేదు. గడువు తనిఖీ చేయండి.');
+  if (/BUNK_PHONE_NOT_VERIFIED/.test(reason))
+    return t('Verify this phone before linking.', 'ముందుగా ఫోన్ ధృవీకరించండి.');
+  if (/duplicate|EXISTING/.test(reason))
+    return t('Already recorded. Check the reference or phone.', 'ఇప్పటికే నమోదైంది. రిఫరెన్స్ లేదా ఫోన్ చూడండి.');
+  if (/fetch|timeout|network|offline/i.test(reason))
+    return t(
+      'Connection interrupted. Refresh before retrying the same details.',
+      'కనెక్షన్ పోయింది. రిఫ్రెష్ చేసి అవే వివరాలతో మళ్ళీ ప్రయత్నించండి.',
+    );
+  return t('Could not save. Check the details and your permissions.', 'సేవ్ కాలేదు. వివరాలు, అనుమతులు తనిఖీ చేయండి.');
+}

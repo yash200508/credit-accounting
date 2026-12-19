@@ -1,5 +1,14 @@
 # Gas Station Credit Accounting
 
+## Bunkwise web and mobile clients
+
+[Try the offline demo](output/demo/Bunkwise.html) locally in a browser. It uses sample data and resets on reload.
+See the [web setup and walkthrough](apps/web/README.md), [Flutter setup](apps/mobile/README.md),
+[station API](docs/app-api.md), [notifications](docs/notifications.md) and [pilot operations](docs/operations-pilot.md).
+The original desktop data is separate. Hosted activation and migration remain pending.
+
+## Desktop application
+
 A Java 17 + JavaFX desktop application for managing gas-station/customer credit accounts in local offline mode. The current app uses a local SQLite database and keeps money values as integer paise for safer accounting calculations.
 
 ## Current repository state

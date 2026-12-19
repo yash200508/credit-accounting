@@ -1,0 +1,63 @@
+# Bunkwise for Android and iPhone
+
+The Flutter client shares the station RPC with the web app. It supports English and Telugu, a system theme and manual light or dark themes. Language and theme preferences stay on the device.
+
+## Try the local demo
+
+From `apps/mobile` run the following with a current Flutter SDK, a development device or emulator and the appropriate platform tools. This project was tested with Flutter 3.50.3 and Dart 3.14.3.
+
+```sh
+flutter pub get
+flutter test
+flutter run
+```
+
+When both Supabase parameters are absent, the default is an isolated, in-memory demo. The role selector is only available without Supabase settings. Sample changes are lost on restart. The QR simulator substitutes sample driver data, and no OTP, push or WhatsApp service is contacted. Use sample values only.
+
+1. Select Customer. Approve the pending ₹5,000 purchase within five minutes.
+2. Open the top-right menu, choose Switch role and select Attendant. Under Fills, start the fill and complete the bill. Choose Litres and enter 50 L at ₹96/L.
+3. Check the ₹4,800 receipt and ₹200 unused authorization. Switch back to Customer to view credit history. Driver history excludes account balances.
+4. In Manager, open Shifts to review an example cash discrepancy. Only Owner can clear it.
+5. Use the theme menu and translation icon to test both appearance settings and languages.
+
+The demo uses separate illustrative station totals and a few recent bills. It is a training aid. It does not model every server constraint, authorization, interest calculation or identity operation.
+
+## Connect to a prepared development station
+
+Supply a local file outside version control. The following values are client configuration only. Never put a service key, WhatsApp credential or Firebase private key in a client build.
+
+```json
+{
+  "SUPABASE_URL": "https://PROJECT.supabase.co",
+  "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_REPLACE",
+  "BUNKWISE_DEMO": "false",
+  "BUNKWISE_WEB_URL": "https://YOUR-DEVELOPMENT-SITE"
+}
+```
+
+```sh
+flutter run --dart-define-from-file=/path/to/local-settings.json
+```
+
+Apply the reviewed station schema and provision an owner in the development environment first. See [the RPC guide](../../docs/app-api.md). Invalid or incomplete client settings fail closed. Password login uses the platform credential store for sessions. Phone verification and password recovery require the configured Supabase delivery hook. A verified phone must also be linked to its station identity.
+
+The app refreshes when resumed and supports pull to refresh. Active approval screens refresh periodically in the foreground. Receipts are generated on demand and may be saved or shared through the operating system. Payment records confirm settlement already received. No transfer is initiated. Confirm activity after any uncertain network result before issuing another charge. A matching retry reuses the command key during that session. Account and activity screens cover the server snapshot, up to 300 recent rows per activity collection. Use the server ledger for reconciliation.
+
+## Optional receipt storage and push
+
+For receipt photos, configure the private `station-proof` bucket and [storage policies](../../supabase/storage/station-proof.sql). On a saved purchase or expense in History, an owner or manager can choose **Receipt photo**, preview a locally compressed JPEG, and save it once. Copies in the demo stay in memory. The gallery picker and authenticated storage require a device and configured development project for integration testing.
+
+Set public client values `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_MESSAGING_SENDER_ID` and `FIREBASE_PROJECT_ID` for the matching platform registration. Android uses `in.bunkoffice.bunk_mobile` and iOS uses `in.bunkoffice.bunkMobile`. The recipient can enable this device in Notifications after signing in. The current backend stores one push target per station and recipient, so enrollment replaces any previous target. The backend uses FCM registration tokens. Keep Firebase installation-ID registration off until the sender and token schema are migrated.
+
+Android testing needs the Android SDK and a device with Google Play services for FCM. On macOS, configure Xcode signing, Push Notifications capability, APNs credentials and matching Firebase registration for iOS. Check token registration, QR camera permissions, credential storage and push delivery on real devices before pilot use. Store signing and distribution are separate release steps. No publishing or external messaging is needed for the local tests.
+
+## Verification
+
+```sh
+dart format --set-exit-if-changed lib test
+dart analyze
+flutter test
+flutter test --dart-define=BUNKWISE_CAPTURE=true test/station_test.dart
+```
+
+The optional last command captures demo widget screens under `build/review/`. These images are generated locally, without a live database.

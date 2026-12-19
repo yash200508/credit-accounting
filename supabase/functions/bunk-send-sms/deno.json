@@ -1,0 +1,7 @@
+{
+  "lock": "../deno.lock",
+  "imports": {
+    "postgres": "npm:postgres@3.4.7",
+    "standardwebhooks": "npm:standardwebhooks@1.0.0"
+  }
+}

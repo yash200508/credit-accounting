@@ -1,0 +1,327 @@
+import { test, expect, type Page } from '@playwright/test';
+import type { Role } from '../app/data';
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const inside = (page: Page, name: string) => page.locator('main').getByRole('button', { name, exact: true });
+const menu = async (page: Page) => {
+  if (await button(page, 'Menu').isVisible()) await button(page, 'Menu').click();
+  else await page.locator('header .avatar').click();
+  await expect(page.locator('aside')).toBeVisible();
+};
+async function as(page: Page, role: Role) {
+  if (!(await page.locator('header select.demo').isVisible())) await menu(page);
+  await page.locator('select.demo:visible').first().selectOption(role);
+  await expect(page.locator('aside')).toBeHidden();
+  await expect(page.locator('main')).toBeVisible();
+}
+async function fits(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    )
+    .toBeLessThanOrEqual(1);
+}
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  // Gate every user action on the demo role picker, including on small screens.
+  await expect(page.locator('select.demo').first()).toBeAttached({ timeout: 65000 });
+  await expect(page.getByRole('heading', { name: 'Lakshmi Fuels' })).toBeVisible();
+});
+
+test('owner totals, recent bills, stock and report download', async ({ page }) => {
+  const main = page.locator('main');
+  for (const text of ['₹1,86,420', '₹34,800', '₹4,28,500', '6,800 L', '4,200 L'])
+    await expect(main).toContainText(text);
+  await fits(page);
+  await menu(page);
+  await page.locator('aside').getByRole('button', { name: 'Fuel stock' }).click();
+  await expect(inside(page, 'Add nozzle')).toBeVisible();
+  await expect(main).toContainText('Reorder soon');
+  await fits(page);
+  await button(page, 'Reports').click();
+  await expect(main).toContainText('Bills and collections match station totals');
+  await expect(inside(page, 'Close today')).toBeDisabled();
+  const csv = page.waitForEvent('download');
+  await inside(page, 'Daily totals CSV').click();
+  expect((await csv).suggestedFilename()).toMatch(/\.csv$/);
+  await fits(page);
+});
+
+test('Telugu and dark mode persist, system mode follows device, demo push stays local', async ({ page }) => {
+  await menu(page);
+  await page.locator('aside').getByRole('button', { name: 'Settings & alerts' }).click();
+  await inside(page, 'Enable on this device').click();
+  await expect(inside(page, 'Turn off')).toBeVisible();
+  await inside(page, 'Turn off').click();
+  await expect(inside(page, 'Turn off')).toBeHidden();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await inside(page, 'Light').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await inside(page, 'Dark').click();
+  await page.getByLabel('App language').selectOption('te');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'te');
+  await expect(page.locator('main')).toContainText('సెట్టింగ్‌లు');
+  await fits(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'te');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('main')).toContainText('నేటి అమ్మకాలు');
+  await fits(page);
+});
+
+test('driver QR, attendant request, customer approval and actual credit charge', async ({ page }) => {
+  const main = page.locator('main');
+  await as(page, 'DRIVER');
+  await expect(main).not.toContainText('Outstanding');
+  await button(page, 'My QR').first().click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Issue new QR').click();
+  await expect(inside(page, 'Replace code')).toBeVisible();
+  await expect(main).not.toContainText('₹33,200');
+  await as(page, 'ATTENDANT');
+  await expect(button(page, 'Accounts')).toHaveCount(0);
+  await button(page, 'Sales').click();
+  await inside(page, 'New sale').click();
+  await page.getByLabel('Payment method').selectOption('CREDIT');
+  await inside(page, 'Use demo driver QR').click();
+  await page.getByLabel('Vehicle number').fill('AP 16 AB 7788');
+  await inside(page, '₹5,000').click();
+  await fits(page);
+  await inside(page, 'Request approval').click();
+  await expect(main).toContainText('Awaiting approval');
+  await expect(inside(page, 'Approve ₹5,000')).toHaveCount(0);
+  await as(page, 'CUSTOMER');
+  if (
+    !(await main
+      .getByRole('button', { name: /AP 16 AB 7788/ })
+      .first()
+      .isVisible())
+  ) {
+    await button(page, 'Requests').first().click();
+  }
+  await main
+    .getByRole('button', { name: /AP 16 AB 7788/ })
+    .first()
+    .click();
+  await expect(main).toContainText('₹33,200');
+  await fits(page);
+  await inside(page, 'Approve ₹5,000').click();
+  await expect(main).toContainText('₹28,200');
+  await as(page, 'ATTENDANT');
+  await main
+    .getByRole('button', { name: /AP 16 AB 7788/ })
+    .first()
+    .click();
+  await inside(page, 'Start dispensing').click();
+  await inside(page, '6').click();
+  await inside(page, '0').click();
+  await expect(main.getByRole('button', { name: /Create bill for/ })).toBeDisabled();
+  await inside(page, 'Delete').click();
+  await inside(page, 'Delete').click();
+  await inside(page, '5').click();
+  await inside(page, '0').click();
+  const accepted = page.waitForEvent('dialog');
+  const submit = inside(page, 'Create bill for ₹4,800').click();
+  const dialog = await accepted;
+  const prompt = dialog.message();
+  await dialog.accept();
+  await submit;
+  expect(prompt).toContain('₹4,800');
+  await expect(page.getByRole('heading', { name: 'Fuel receipt' })).toBeVisible();
+  await expect(main).toContainText('₹200');
+  await expect(main).not.toContainText('Available credit');
+  await fits(page);
+  await as(page, 'OWNER');
+  await expect(main).toContainText('₹1,91,220');
+  await expect(main).toContainText('₹4,33,300');
+});
+
+test('walk-in sale requires confirmation, updates stock and prints the right amount', async ({ page }) => {
+  await button(page, 'Sales').click();
+  await inside(page, 'New sale').click();
+  await inside(page, 'Litres').click();
+  await inside(page, '1').click();
+  await inside(page, '0').click();
+  const charge = inside(page, 'Create bill for ₹1,060');
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await charge.click();
+  await expect(charge).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await charge.click();
+  await expect(page.getByRole('heading', { name: 'Fuel receipt' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('₹1,060');
+  await inside(page, 'Done').click();
+  await expect(page.locator('main')).toContainText('₹1,87,480');
+  await expect(page.locator('main')).toContainText('6,790 L');
+});
+
+test('only the owner clears an attendant cash discrepancy before day close', async ({ page }) => {
+  const main = page.locator('main');
+  await as(page, 'ATTENDANT');
+  await inside(page, 'Shift handover').click();
+  await inside(page, 'Submit handover').click();
+  await page.getByLabel('Closing meter (L)').fill('25225');
+  await page.getByLabel('Counted cash (₹)').fill('18300');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await expect(main).toContainText('Owner review required');
+  await expect(main).toContainText('₹200');
+  await as(page, 'MANAGER');
+  await menu(page);
+  await page.locator('aside').getByRole('button', { name: 'Shifts', exact: true }).click();
+  await expect(main).toContainText('Owner review required');
+  await expect(inside(page, 'Accept difference & close')).toHaveCount(0);
+  await fits(page);
+  await as(page, 'OWNER');
+  await menu(page);
+  await page.locator('aside').getByRole('button', { name: 'Shifts', exact: true }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Accept difference & close').click();
+  await expect(inside(page, 'Accept difference & close')).toHaveCount(0);
+  await button(page, 'Reports').click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Close today').click();
+  await expect(main).toContainText('Day closed');
+});
+
+test('owner creates an account, changes its terms and manages driver access', async ({ page }) => {
+  const main = page.locator('main');
+  await button(page, 'Accounts').click();
+  await inside(page, 'Add customer').click();
+  await page.getByLabel('Full name').fill('Demo Tanker Services');
+  await page.getByLabel('Phone number').fill('+12025550180');
+  await page.getByLabel('Credit limit (₹)').fill('12500');
+  await inside(page, 'Save').click();
+  await expect(main.getByRole('heading', { name: 'Demo Tanker Services' })).toBeVisible();
+  await expect(main).toContainText('₹12,500');
+
+  await inside(page, 'Credit terms').click();
+  await page.getByLabel('Credit limit (₹)').fill('17200.50');
+  await page.getByLabel('Annual interest (%)').fill('9.25');
+  await page.getByLabel('Due after (days)').fill('21');
+  await page.getByLabel('Grace days').fill('3');
+  await inside(page, 'Save').click();
+  await expect(main).toContainText('₹17,200.50');
+  await inside(page, 'Credit terms').click();
+  await expect(page.getByLabel('Annual interest (%)')).toHaveValue('9.25');
+  await expect(page.getByLabel('Due after (days)')).toHaveValue('21');
+  await expect(page.getByLabel('Grace days')).toHaveValue('3');
+  await inside(page, 'Back').click();
+
+  await inside(page, 'Add').click();
+  await page.getByLabel('Full name').fill('Demo Operator');
+  await page.getByLabel('Phone number').fill('+12025550181');
+  await page.getByLabel('Per fill limit').fill('2500');
+  await page.getByLabel('Daily limit').fill('7500');
+  await inside(page, 'Save').click();
+  await expect(main).toContainText('Demo Operator');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Disable').click();
+  await expect(inside(page, 'Enable')).toBeVisible();
+  await fits(page);
+
+  await as(page, 'MANAGER');
+  await button(page, 'Accounts').click();
+  await main.getByRole('searchbox').fill('2025550180');
+  const account = main.getByRole('button', { name: /Demo Tanker Services/ });
+  await expect(account).toContainText('₹17,200.50');
+  await account.click();
+  await expect(inside(page, 'Credit terms')).toHaveCount(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Enable').click();
+  await expect(inside(page, 'Disable')).toBeVisible();
+});
+
+test('UPI repayment is reflected in collections and customer history, never on the driver account', async ({
+  page,
+}) => {
+  const main = page.locator('main');
+  await button(page, 'Accounts').click();
+  await main.getByRole('searchbox').fill('Kiran Logistics');
+  await main.getByRole('button', { name: /Kiran Logistics/ }).click();
+  await inside(page, 'Record payment').click();
+  await page.getByLabel('Principal paid (₹)').fill('1250.75');
+  await page.getByLabel('Payment method').selectOption('UPI');
+  await page.getByLabel('Payment reference').fill('DEMO-UPI-90210');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await expect(main.getByRole('heading', { name: 'Payment receipt' })).toBeVisible();
+  await expect(main).toContainText('₹1,250.75');
+  await expect(main).toContainText('₹34,450.75');
+  await inside(page, 'Done').click();
+  await expect(main).toContainText('₹36,050.75');
+  await expect(main).toContainText('₹4,27,249.25');
+  await expect(main).toContainText('₹1,86,420');
+
+  await as(page, 'CUSTOMER');
+  await expect(main).toContainText('₹15,549.25');
+  await expect(main).toContainText('₹34,450.75');
+  await inside(page, 'Repayments').click();
+  const payment = main.getByRole('button', { name: /Payment received/ }).filter({ hasText: '₹1,250.75' });
+  await expect(payment).toContainText('UPI');
+  await payment.click();
+  await expect(main.getByRole('heading', { name: 'Payment receipt' })).toBeVisible();
+  await expect(main).not.toContainText('DEMO-UPI-90210');
+  await as(page, 'DRIVER');
+  await expect(main).toContainText('Arjun Rao');
+  await expect(main).not.toContainText('₹34,450.75');
+  await button(page, 'My bills').click();
+  await expect(main).not.toContainText('₹1,250.75');
+});
+
+test('delivery increases stock, supplier payment reduces dues and expenses post separately', async ({
+  page,
+}) => {
+  const main = page.locator('main');
+  await menu(page);
+  await page.locator('aside').getByRole('button', { name: 'Fuel stock' }).click();
+  const petrol = main.locator('section').filter({ has: page.getByRole('heading', { name: /P1.*Petrol/ }) });
+  await expect(petrol).toContainText('3,400 L');
+  await petrol.getByRole('button', { name: 'Record delivery' }).click();
+  await expect(page.getByLabel('Nozzle')).toHaveValue('P1');
+  await page.getByLabel('Quantity (L)').fill('125.5');
+  await page.getByLabel('Supplier').fill('Demo Fuel Depot');
+  await page.getByLabel('Amount (₹)').fill('12345.67');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await expect(petrol).toContainText('3,525.5 L');
+  await inside(page, 'Suppliers').click();
+  const supplier = main
+    .locator('div.between')
+    .filter({ has: page.getByText('Demo Fuel Depot', { exact: true }) });
+  await expect(supplier).toContainText('₹12,345.67');
+  await supplier.getByRole('button', { name: 'Record payment' }).click();
+  await expect(page.getByLabel('Supplier')).toHaveValue('Demo Fuel Depot');
+  await page.getByLabel('Amount (₹)').fill('4345.67');
+  await page.getByLabel('Payment method').selectOption('BANK');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await expect(supplier).toContainText('₹8,000');
+
+  await inside(page, 'Expense').click();
+  await page.getByLabel('Description').fill('Pump hose replacement');
+  await page.getByLabel('Amount (₹)').fill('123.45');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await page.getByLabel('Filter by type').selectOption('EXPENSE');
+  const table = main.getByRole('table');
+  await expect(table.getByRole('row').filter({ hasText: 'Pump hose replacement' })).toContainText('₹123.45');
+  const expense = table.getByRole('row').filter({ hasText: 'Pump hose replacement' });
+  await expense.getByRole('button', { name: 'Photo' }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('input[type=file]').setInputFiles('public/icon512.png');
+  await expect(dialog.getByRole('img')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(table).not.toContainText('Demo Fuel Depot');
+  await page.getByLabel('Filter by type').selectOption('SUPPLIER_PAYMENT');
+  await expect(table.getByRole('row').filter({ hasText: 'Demo Fuel Depot' })).toContainText('₹4,345.67');
+  await fits(page);
+  await button(page, 'Reports').click();
+  await expect(main).toContainText('₹48,000');
+  await expect(main).toContainText('₹673.45');
+  await expect(main).toContainText('₹1,72,345.67');
+  await expect(main).toContainText('₹1,24,345.67');
+});

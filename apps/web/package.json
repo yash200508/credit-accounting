@@ -1,0 +1,38 @@
+{
+  "name": "bunkwise-web",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --webpack",
+    "demo": "NEXT_PUBLIC_DEMO_MODE=1 next dev --webpack -H 127.0.0.1",
+    "build:demo": "NEXT_PUBLIC_DEMO_MODE=1 next build --webpack",
+    "preview": "node preview.mjs",
+    "standalone": "bun standalone/build.mjs",
+    "e2e": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test tests",
+    "build": "next build --webpack"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@fontsource-variable/noto-sans-telugu": "^5.3.1",
+    "@supabase/supabase-js": "^2.120.1",
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
+    "firebase": "^13.5.1",
+    "lucide-react": "^1.94.0",
+    "next": "^16.5.3",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "prettier": "^3.10.3",
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2"
+  }
+}

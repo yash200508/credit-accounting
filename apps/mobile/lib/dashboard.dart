@@ -1,0 +1,1309 @@
+import 'dart:async';
+import 'package:material_ui/material_ui.dart';
+import 'design.dart';
+import 'fuel.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'bunk.dart';
+import 'forms.dart';
+import 'push.dart';
+import 'proof.dart';
+
+part 'actions.dart';
+
+class Dashboard extends StatefulWidget {
+  const Dashboard({
+    super.key,
+    required this.api,
+    required this.te,
+    required this.language,
+    required this.signOut,
+    this.web,
+  });
+  final BunkApi api;
+  final bool te;
+  final Widget language;
+  final Widget? web;
+  final Future<void> Function() signOut;
+  @override
+  State<Dashboard> createState() => _DashboardState();
+}
+
+class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
+  Json data = {};
+  final push = DevicePush();
+  bool busy = true, stale = false, refreshing = false;
+  String tab = 'home';
+  String? qrToken;
+  Timer? poll;
+  bool visible = true;
+  int ticks = 0;
+  String search = '';
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  void go(String page) {
+    if (mounted) setState(() => tab = page);
+  }
+
+  bool get te => widget.te;
+  String t(String en, String te) => widget.te ? te : en;
+  String get role => data['role'] ?? '';
+  bool get manager => canManage(role);
+  bool get staff => canBill(role);
+  List<Json> items(String key) => rows(data, key);
+  List<Json> get products => items('products');
+  Json? product(dynamic id) => products.where((p) => p['id'] == id).firstOrNull;
+  String roleText(String role) => te
+      ? const {
+              'ATTENDANT': 'అటెండెంట్',
+              'OWNER': 'యజమాని',
+              'MANAGER': 'మేనేజర్',
+              'CUSTOMER': 'ఖాతాదారు',
+              'DRIVER': 'డ్రైవర్',
+            }[role] ??
+            role
+      : role;
+  String statusText(String val) => te
+      ? const {
+              'PENDING': 'వేచి ఉంది',
+              'APPROVED': 'ఆమోదించారు',
+              'REJECTED': 'తిరస్కరించారు',
+              'CANCELLED': 'రద్దు చేశారు',
+              'EXPIRED': 'గడువు ముగిసింది',
+              'DISPENSING': 'ఇంధనం ఇస్తున్నారు',
+              'COMPLETED': 'పూర్తయింది',
+              'OPEN': 'తెరిచి ఉంది',
+              'SUBMITTED': 'సమర్పించారు',
+              'CLOSED': 'ముగిసింది',
+              'CASH': 'నగదు',
+              'BANK': 'బ్యాంక్',
+              'CARD': 'కార్డు',
+              'CREDIT': 'అరువు',
+              'EXPENSE': 'ఖర్చు',
+              'PURCHASE': 'కొనుగోలు',
+              'SUPPLIER_PAYMENT': 'సరఫరాదారు చెల్లింపు',
+              'REPAYMENT': 'చెల్లింపు',
+              'CHECK_IN': 'హాజరు',
+              'CHECK_OUT': 'నిష్క్రమణ',
+              'DAY_CLOSE': 'రోజు ముగింపు',
+              'DISPUTE': 'ఫిర్యాదు',
+            }[val] ??
+            val
+      : val.replaceAll('_', ' ');
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    reload();
+    poll = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted ||
+          busy ||
+          stale ||
+          !visible ||
+          !(ModalRoute.of(context)?.isCurrent ?? false)) {
+        return;
+      }
+      if (tab == 'fills' || tab == 'home' && role == 'CUSTOMER') {
+        final active = items(
+          'requests',
+        ).any((r) => ['PENDING', 'APPROVED'].contains(r['status']));
+        if (active) setState(() {});
+        if (++ticks >= (active ? 10 : 30)) {
+          ticks = 0;
+          reload(silent: true);
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    push.dispose();
+    poll?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    visible = state == AppLifecycleState.resumed;
+    if (visible && !busy) reload();
+  }
+
+  Future<void> reload({String? station, bool silent = false}) async {
+    if (refreshing || !mounted) return;
+    setState(() {
+      busy = !silent;
+      refreshing = true;
+    });
+    try {
+      final next = await widget.api.read(station: station);
+      if (!mounted) return;
+      if (role != next['role'] || data['stationId'] != next['stationId']) {
+        tab = 'home';
+        qrToken = null;
+        search = '';
+      }
+      data = next;
+      watchPush();
+      stale = false;
+    } catch (_) {
+      data = {};
+      stale = true;
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          refreshing = false;
+        });
+      }
+    }
+  }
+
+  void toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<Json?> run(String action, Json payload) async {
+    if (busy || stale || !mounted) return null;
+    if (refreshing) {
+      toast(
+        t(
+          "Refreshing. Please retry.",
+          "సమాచారం వస్తోంది. మళ్లీ ప్రయత్నించండి.",
+        ),
+      );
+      return null;
+    }
+    setState(() => busy = true);
+    try {
+      final result = await widget.api.run(action, payload);
+      if (!mounted) return null;
+      if (action != 'lookup') {
+        if (action != 'issue_qr') toast(t('Saved', 'నమోదు అయింది'));
+        await reload();
+      }
+      return result;
+    } on PostgrestException catch (e) {
+      final code = RegExp(r'^BUNK_[A-Z_]+$').hasMatch(e.message)
+          ? e.message
+          : '';
+      toast(
+        '${t("Request declined. Check the details.", "వివరాలు తనిఖీ చేయండి.")} $code',
+      );
+      await reload();
+    } catch (_) {
+      toast(
+        t(
+          'Could not confirm. Check activity before retrying.',
+          'నిర్ధారణ కాలేదు. మళ్లీ ప్రయత్నించే ముందు చరిత్ర చూడండి.',
+        ),
+      );
+      await reload();
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    return null;
+  }
+
+  Future<bool> confirm(String title, String detail) async {
+    if (!mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: Text(title),
+            content: Text(detail),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(t('Cancel', 'రద్దు')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(t('Confirm', 'నిర్ధారించండి')),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> signOut() async {
+    ScaffoldMessenger.of(context).clearSnackBars();
+    setState(() => busy = true);
+    try {
+      if (!widget.api.demo) {
+        try {
+          await push.forget().timeout(const Duration(seconds: 4));
+        } catch (_) {}
+      }
+      await widget.signOut();
+    } catch (_) {
+      toast(t('Sign-out failed', 'నిష్క్రమించలేకపోయాము'));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tabs = [
+      ('home', Icons.grid_view_rounded, t('Home', 'మొదలు')),
+      ('fills', Icons.local_gas_station_outlined, t('Fills', 'ఇంధనం')),
+      ('history', Icons.receipt_long_outlined, t('History', 'చరిత్ర')),
+      if (manager || role == 'CUSTOMER')
+        ('accounts', Icons.people_outline, t('Accounts', 'ఖాతాలు')),
+      if (staff) ('shifts', Icons.schedule_outlined, t('Shifts', 'షిఫ్ట్‌లు')),
+    ];
+    final index = tabs.indexWhere((r) => r.$1 == tab);
+    final stationCount = items('stations').length;
+    final name = (data['name'] as String?) ?? 'Bunkwise';
+    final initial = name
+        .split(' ')
+        .where((s) => s.isNotEmpty)
+        .take(2)
+        .map((v) => v.characters.first)
+        .join()
+        .toUpperCase();
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 76,
+        titleSpacing: 16,
+        title: data.isEmpty
+            ? const Brand()
+            : InkWell(
+                onTap: stationCount <= 1 ? null : chooseStation,
+                child: Row(
+                  children: [
+                    if (MediaQuery.sizeOf(context).width >= 380) ...[
+                      CircleAvatar(
+                        backgroundColor: colors.secondaryContainer,
+                        foregroundColor: colors.secondary,
+                        radius: 19,
+                        child: Text(
+                          initial,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            data['station'],
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            "${widget.api.demo ? t('Demo · ', 'నమూనా · ') : ''}${roleText(role)}",
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (stationCount > 1)
+                      const Icon(Icons.unfold_more, size: 18),
+                  ],
+                ),
+              ),
+        actions: [
+          widget.language,
+          PopupMenuButton<String>(
+            tooltip: t('Menu', 'మెనూ'),
+            onSelected: (s) {
+              if (s == 'refresh') {
+                reload();
+              } else if (s == 'settings') {
+                messaging();
+              } else if (s == 'station') {
+                chooseStation();
+              } else if (s == 'logout') {
+                signOut();
+              }
+            },
+            enabled: !busy,
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'refresh',
+                child: Text(t('Refresh', 'తాజా సమాచారం')),
+              ),
+              if (stationCount > 1)
+                PopupMenuItem(
+                  value: 'station',
+                  child: Text(t('Switch station', 'స్టేషన్ మార్చండి')),
+                ),
+              if (data.isNotEmpty && widget.api.notifications != null)
+                PopupMenuItem(
+                  value: 'settings',
+                  child: Text(t('Notifications', 'నోటిఫికేషన్లు')),
+                ),
+              if (widget.web != null)
+                PopupMenuItem(value: 'web', child: widget.web),
+              PopupMenuItem(
+                value: 'logout',
+                child: Text(
+                  widget.api.demo
+                      ? t('Switch role', 'పాత్ర మార్చండి')
+                      : t('Sign out', 'నిష్క్రమించండి'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (busy) const LinearProgressIndicator(minHeight: 3),
+            if (stale)
+              Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          t(
+                            'Cannot load your station. Check your connection or ask the manager to link your account.',
+                            'స్టేషన్ వివరాలు అందలేదు. ఇంటర్నెట్ లేదా ఖాతా అనుమతులను తనిఖీ చేయండి.',
+                          ),
+                        ),
+                        FilledButton(
+                          onPressed: busy ? null : reload,
+                          child: Text(t('Retry', 'మళ్లీ ప్రయత్నించండి')),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else if (data.isNotEmpty)
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 680),
+                    child: AbsorbPointer(
+                      absorbing: busy,
+                      child: RefreshIndicator(
+                        onRefresh: reload,
+                        child: ListView(
+                          key: ValueKey('${data['stationId']}-$tab'),
+                          padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: switch (tab) {
+                            'home' => home(),
+                            'fills' => fills(),
+                            'history' => history(),
+                            'shifts' => shifts(),
+                            _ => accounts(),
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: data.isEmpty
+          ? null
+          : NavigationBar(
+              selectedIndex: index < 0 ? 0 : index,
+              onDestinationSelected: busy ? null : (i) => go(tabs[i].$1),
+              labelBehavior:
+                  MediaQuery.sizeOf(context).width < 360 ||
+                      MediaQuery.textScalerOf(context).scale(12) > 14
+                  ? NavigationDestinationLabelBehavior.onlyShowSelected
+                  : NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: [
+                for (final d in tabs)
+                  NavigationDestination(icon: Icon(d.$2), label: d.$3),
+              ],
+            ),
+    );
+  }
+
+  Future<void> chooseStation() async {
+    final result = await ask(t('Change station', 'స్టేషన్ మార్చండి'), [
+      Field(
+        'stationId',
+        t('Station', 'బంక్'),
+        options: {for (final s in items('stations')) s['id']: s['name']},
+      ),
+    ]);
+    if (result != null && mounted) await reload(station: result['stationId']);
+  }
+
+  Widget label(String value) => Padding(
+    padding: const EdgeInsets.only(top: 19, bottom: 10),
+    child: Text(
+      value,
+      style: const TextStyle(
+        fontSize: 20,
+        letterSpacing: -.6,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+  Widget card(String title, String detail, {List<Widget> actions = const []}) =>
+      Panel(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            if (detail.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  detail,
+                  style: TextStyle(color: colors.onSurfaceVariant, height: 1.5),
+                ),
+              ),
+            if (actions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ),
+          ],
+        ),
+        margin: 10,
+      );
+  Widget action(String label, VoidCallback callback, {bool primary = false}) =>
+      primary
+      ? FilledButton(onPressed: callback, child: Text(label))
+      : OutlinedButton(onPressed: callback, child: Text(label));
+  Widget metric(String title, dynamic amount) => Expanded(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: TextStyle(color: colors.onSurfaceVariant)),
+        const SizedBox(height: 8),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            money(amount),
+            style: const TextStyle(
+              fontSize: 23,
+              fontWeight: FontWeight.bold,
+              letterSpacing: -.7,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+  List<Widget> home() {
+    final bills = items('bills').where((b) => b['reversed'] != true);
+    final account = items('customers').firstOrNull;
+    final amount = bills.fold<int>(0, (sum, b) => sum + (b['amount'] as int));
+    final reqs = items('requests').where(
+      (r) =>
+          !isExpired(r, DateTime.now()) &&
+          {'PENDING', 'APPROVED', 'DISPENSING'}.contains(r['status']),
+    );
+    final daily = items('daily').toList()
+      ..sort((a, b) => b['day'].compareTo(a['day']));
+    final d = daily.firstOrNull;
+    final due = items('customers').fold<int>(
+      0,
+      (sum, c) => sum + (c['principal'] as int) + (c['interest'] as int),
+    );
+    final fuels = products.map((p) => p['name'] as String).toSet().toList();
+    final pending = role == 'CUSTOMER'
+        ? reqs.where((r) => r['status'] == 'PENDING').firstOrNull
+        : null;
+    return [
+      if (pending == null)
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                role == 'DRIVER'
+                    ? t('My fills', 'నా ఇంధనం')
+                    : role == 'CUSTOMER'
+                    ? t('My account', 'నా ఖాతా')
+                    : t('Overview', 'వివరాలు'),
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -1,
+                ),
+              ),
+            ),
+            if (manager && d != null)
+              TextButton.icon(
+                onPressed: reports,
+                icon: const Icon(Icons.calendar_today_outlined, size: 17),
+                label: Text(t('Today', 'ఈ రోజు')),
+              ),
+          ],
+        ),
+      gap,
+      if (pending != null) ...[fillCard(pending), gap],
+      if (role == 'CUSTOMER' && account != null)
+        MoneyHero(
+          t('Available credit', 'అందుబాటులో ఉన్న అరువు'),
+          money(account['available']),
+          "${t('Total due', 'మొత్తం బాకీ')}  ${money(due)}",
+        )
+      else
+        MoneyHero(
+          d != null
+              ? t('Sales today', 'ఈ రోజు అమ్మకాలు')
+              : t('Recent bills', 'ఇటీవలి బిల్లులు'),
+          money(d?['sales'] ?? amount),
+          "${d?['bills'] ?? bills.length} ${t('bills', 'బిల్లులు')}   •   ${litres(d?['volume'] ?? bills.fold<int>(0, (s, b) => s + (b['volume'] as int)))}",
+        ),
+      gap,
+      if (manager) ...[
+        Panel(
+          Row(
+            children: [
+              metric(t('Collections', 'వసూళ్లు'), d?['collections']),
+              Container(
+                width: 1,
+                height: 60,
+                margin: const EdgeInsets.symmetric(horizontal: 14),
+                color: colors.outlineVariant,
+              ),
+              metric(t('Outstanding', 'బాకీ'), due),
+            ],
+          ),
+        ),
+        if (products.isNotEmpty) ...[
+          Row(
+            children: [
+              Expanded(child: label(t('Fuel stock', 'ఇంధన నిల్వ'))),
+              TextButton(
+                onPressed: nozzles,
+                child: Text(
+                  t(
+                    '${products.length} nozzles →',
+                    '${products.length} నాజిళ్లు →',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Wrap(
+            runSpacing: 12,
+            children: [
+              for (final f in fuels)
+                FractionallySizedBox(widthFactor: .5, child: gauge(f)),
+            ],
+          ),
+          gap,
+        ],
+      ],
+      if (staff) ...[
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => scan(repay: true),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                icon: const Icon(Icons.wallet_outlined, size: 19),
+                label: Text(t('Collect', 'వసూలు')),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () => sale(),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                icon: const Icon(Icons.add),
+                label: Text(t('New sale', 'కొత్త బిల్లు')),
+              ),
+            ),
+          ],
+        ),
+        gap,
+        OutlinedButton.icon(
+          onPressed: () => scan(),
+          icon: const Icon(Icons.qr_code_scanner),
+          label: Text(t('Scan QR for credit sale', 'అరువుకు QR స్కాన్ చేయండి')),
+        ),
+      ] else ...[
+        FilledButton.icon(
+          onPressed: issue,
+          icon: const Icon(Icons.qr_code),
+          label: Text(t('Show my QR', 'నా QR చూపించు')),
+        ),
+        Wrap(
+          children: [
+            TextButton(
+              onPressed: revoke,
+              child: Text(t('Revoke QR', 'QR రద్దు')),
+            ),
+            TextButton(
+              onPressed: () => entry('DISPUTE'),
+              child: Text(t('Report an issue', 'ఫిర్యాదు')),
+            ),
+          ],
+        ),
+      ],
+      if (reqs.isNotEmpty)
+        TextButton(
+          onPressed: () => go('fills'),
+          child: Text(
+            t(
+              'Active fills · ${reqs.length}',
+              'ప్రస్తుత అభ్యర్థనలు · ${reqs.length}',
+            ),
+          ),
+        ),
+      if (role == 'CUSTOMER' && account != null) ...[
+        label(t('Account', 'ఖాతా')),
+        statement(account),
+      ],
+      if (manager) ...[
+        label(t('Station books', 'స్టేషన్ లెక్కలు')),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            action(t('Reports', 'నివేదికలు'), reports),
+            action(t('Inventory', 'నిల్వలు'), nozzles),
+            for (final kind in [
+              'PURCHASE',
+              'SUPPLIER_PAYMENT',
+              'EXPENSE',
+              'DAY_CLOSE',
+            ])
+              action(statusText(kind), () => entry(kind)),
+            if (role == 'OWNER')
+              action(t('Add product', 'కొత్త ఉత్పత్తి'), addProduct),
+          ],
+        ),
+      ],
+      label(t('Latest activity', 'ఇటీవలి కార్యకలాపాలు')),
+      ...history(limit: 3),
+    ];
+  }
+
+  Widget gauge(String name) {
+    final group = products.where((p) => p['name'] == name);
+    final stock = group.fold<int>(0, (s, p) => s + (p['stock'] as int));
+    final capacity = group.any((p) => p['capacity'] == null)
+        ? null
+        : group.fold<int>(0, (s, p) => s + (p['capacity'] as int));
+    return StockGauge(fuelName(name, te), stock, capacity);
+  }
+
+  void showSheet(String title, List<Widget> children) =>
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (ctx) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * .84,
+          ),
+          child: SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(20),
+              children: [label(title), ...children],
+            ),
+          ),
+        ),
+      );
+  void nozzles() => showSheet(t('Nozzle activity', 'నాజిళ్ల వివరాలు'), [
+    for (final p in products)
+      Panel(
+        Row(
+          children: [
+            Pump(p['nozzle']),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    nozzleText(p),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  Text("${t('Stock', 'నిల్వ')} · ${litres(p['stock'])}"),
+                  if (items('bills')
+                          .where(
+                            (b) =>
+                                b['productId'] == p['id'] &&
+                                b['reversed'] != true,
+                          )
+                          .firstOrNull
+                      case final b?)
+                    Text(
+                      "${t('Last sale', 'చివరి అమ్మకం')}  ${money(b['amount'])} · ${b['staff'] ?? ''}",
+                    ),
+                  if (role == 'OWNER')
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        submitForm(
+                          'price',
+                          t('Set price', 'ధర మార్చండి'),
+                          [price()],
+                          extra: {'productId': p['id']},
+                          note: fuelName(p['name'], te),
+                        );
+                      },
+                      child: Text(t('Edit price', 'ధర మార్చండి')),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        margin: 12,
+      ),
+  ]);
+  void watchPush() => unawaited(
+    push.restore(data, widget.api.notifications, () {
+      if (mounted && visible && !busy) reload(silent: true);
+    }),
+  );
+  Future<void> messaging() async {
+    final send = widget.api.notifications;
+    if (send == null) return;
+    final station = {'stationId': data['stationId']};
+    try {
+      final prefs = await send('state', station);
+      if (!mounted) return;
+      final usage = prefs['usage'];
+      final v = await ask(
+        t('Notifications', 'నోటిఫికేషన్లు'),
+        [
+          Field(
+            'language',
+            t('Message language', 'సందేశాల భాష'),
+            initial: prefs['language'] ?? (te ? 'te' : 'en'),
+            options: const {'en': 'English', 'te': 'తెలుగు'},
+          ),
+          if (role == 'CUSTOMER')
+            Field(
+              'wa',
+              'WhatsApp',
+              initial: prefs['whatsapp'] == true ? 'yes' : 'no',
+              options: {
+                'yes': t('Allow paid templates', 'సందేశాలు అనుమతించండి'),
+                'no': t('Off', 'వద్దు'),
+              },
+            ),
+          if (DevicePush.configured || prefs['push'] == true)
+            Field(
+              'push',
+              t('Push notifications', 'పుష్ సందేశాలు'),
+              initial: 'keep',
+              options: {
+                'keep': t('No change', 'మార్పు లేదు'),
+                if (DevicePush.configured)
+                  'enable': t('Use this device', 'ఈ పరికరం వాడండి'),
+                'clear': t('Disable', 'ఆపు'),
+              },
+            ),
+          if (role == 'OWNER' && usage != null)
+            Field(
+              'alert',
+              t('Spending alert ₹', 'ఖర్చు హెచ్చరిక ₹'),
+              digits: 2,
+              initial: decimal(usage['alertPaise']),
+            ),
+        ],
+        note: usage == null
+            ? null
+            : "WhatsApp · ${usage['whatsapp']}    Push · ${usage['push']}\n${t('Estimated', 'అంచనా')} ${money(usage['estimatedPaise'])}  ·  ${t('Failed', 'విఫలం')} ${usage['failed']}",
+      );
+      if (v == null) return;
+      final token = v['push'] == 'enable' ? await push.enable() : null;
+      await send('preferences', {
+        'pushToken': ?token,
+        ...station,
+        'language': v['language'],
+        'whatsapp': v['wa'] == 'yes',
+        'clearPush': v['push'] == 'clear',
+      });
+      if (token != null && mounted) {
+        await push.remember(data);
+        if (mounted) watchPush();
+      }
+      if (v['push'] == 'clear') await push.forget();
+      if (v['alert'] != null) {
+        await send('budget', {...station, 'alertPaise': v['alert']});
+      }
+      toast(t('Saved', 'నమోదు అయింది'));
+    } catch (_) {
+      toast(
+        t(
+          'Notification settings unavailable.',
+          'సందేశాల సెట్టింగ్‌లు అందుబాటులో లేవు.',
+        ),
+      );
+    }
+  }
+
+  void reports() {
+    final days = items('daily')..sort((a, b) => b['day'].compareTo(a['day']));
+    final suppliers = <String, int>{};
+    for (final e in items(
+      'entries',
+    ).where((r) => ['PURCHASE', 'SUPPLIER_PAYMENT'].contains(r['kind']))) {
+      final key = (e['label'] as String).toLowerCase();
+      suppliers[key] =
+          (suppliers[key] ?? 0) +
+          (e['kind'] == 'PURCHASE' ? 1 : -1) * (e['amount'] as int);
+    }
+    showSheet(t('Sales and collections', 'అమ్మకాలు, వసూళ్లు'), [
+      for (final d in days)
+        card(
+          "${d['day']} · ${money(d['sales'])}",
+          "${d['bills']} ${t('bills', 'బిల్లులు')} · ${litres(d['volume'])}\n${t('Collections', 'వసూళ్లు')} ${money(d['collections'])}",
+        ),
+      if (suppliers.isNotEmpty)
+        label(
+          t('Supplier changes in recent entries', 'ఇటీవలి సరఫరాదారు మార్పులు'),
+        ),
+      for (final entry in suppliers.entries)
+        ValueRow(entry.key, money(entry.value)),
+    ]);
+  }
+
+  String fuel(Json r) =>
+      fuelName(product(r['productId'])?['name'] ?? t('Fuel', 'ఇంధనం'), te);
+  String details(Json r) => [
+    if (r['customer'] != null) r['customer'],
+    if (r['driver'] != null) r['driver'],
+    r['vehicle'],
+    fuel(r),
+    money(r['amount']),
+    if (r['rate'] != null) "${money(r['rate'])}/L",
+  ].whereType<String>().where((v) => v.isNotEmpty).join(' · ');
+
+  List<Widget> fills() {
+    final requests = items('requests');
+    return [
+      label(t('Fuel requests', 'ఇంధన అభ్యర్థనలు')),
+      if (requests.isEmpty) Text(t('No requests', 'అభ్యర్థనలు లేవు')),
+      for (final r in requests) fillCard(r),
+    ];
+  }
+
+  Widget fillCard(Json r) {
+    final status = isExpired(r, DateTime.now()) ? 'EXPIRED' : r['status'];
+    final mine = staff && r['mine'] == true;
+    if (role == 'CUSTOMER' && status == 'PENDING') {
+      final seconds = DateTime.parse(
+        r['expires'],
+      ).difference(DateTime.now()).inSeconds.clamp(0, 300);
+      final timer =
+          '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: label(t('Fuel approval', 'ఇంధన అనుమతి'))),
+              const Icon(Icons.timer_outlined),
+              Text(timer),
+            ],
+          ),
+          MoneyHero(
+            t('Maximum charge', 'గరిష్ఠ మొత్తం'),
+            money(r['amount']),
+            r['customer'],
+            nozzle: product(r['productId'])?['nozzle'],
+          ),
+          gap,
+          Panel(
+            Column(
+              children: [
+                if (r['driver'] != null)
+                  ValueRow(t('Driver', 'డ్రైవర్'), r['driver']),
+                ValueRow(t('Vehicle', 'వాహనం'), r['vehicle']),
+                ValueRow(t('Station', 'బంక్'), data['station']),
+                ValueRow(
+                  t('Fuel', 'ఇంధనం'),
+                  "${fuel(r)} · ${money(r['rate'])}/L",
+                ),
+                ValueRow(
+                  t('Available now', 'అందుబాటులో ఉంది'),
+                  money(items('customers').firstOrNull?['available']),
+                  positive: true,
+                ),
+              ],
+            ),
+          ),
+          gap,
+          Text(
+            t(
+              'Valid for one fill. You’ll only be billed for the fuel dispensed.',
+              'ఈ అనుమతి ఒక్కసారికే. పోసిన ఇంధనానికి మాత్రమే బిల్లు వస్తుంది.',
+            ),
+          ),
+          gap,
+          FilledButton.icon(
+            onPressed: () => decide(r, true),
+            icon: const Icon(Icons.check),
+            label: Text(
+              t(
+                "Approve ${money(r['amount'])}",
+                "${money(r['amount'])} అనుమతించు",
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => decide(r, false),
+            child: Text(
+              t('Decline request', 'అభ్యర్థనను తిరస్కరించు'),
+              style: TextStyle(color: colors.error),
+            ),
+          ),
+        ],
+      );
+    }
+    return card(
+      "${statusText(status)} · ${money(r['amount'])}",
+      "${details(r)}\n${localTime(r['at'])}${status == 'PENDING' || status == 'APPROVED' ? '\n${t('Expires', 'గడువు')} ${localTime(r['expires'])}' : ''}",
+      actions: [
+        if (manager && ['APPROVED', 'DISPENSING', 'PENDING'].contains(status))
+          action(t('Cancel fill', 'రద్దు'), () => cancelFill(r)),
+        if (mine && status == 'APPROVED')
+          action(
+            t('Start fill', 'ఇంధనం ప్రారంభించు'),
+            () => start(r),
+            primary: true,
+          ),
+        if (mine && status == 'DISPENSING')
+          action(
+            t('Complete bill', 'బిల్లు పూర్తి చేయండి'),
+            () => sale(request: r),
+            primary: true,
+          ),
+      ],
+    );
+  }
+
+  List<Widget> history({int? limit, String? account}) {
+    final all =
+        [
+            ...items('bills'),
+            ...items('entries'),
+          ].where((v) => account == null || v['customerId'] == account).toList()
+          ..sort((a, b) => b['at'].compareTo(a['at']));
+    return [
+      if (limit == null) label(t('Recent activity', 'ఇటీవలి లావాదేవీలు')),
+      if (all.isEmpty) Text(t('No recent activity', 'ఇటీవలి లావాదేవీలు లేవు')),
+      for (final e in all.take(limit ?? all.length))
+        card(
+          "${e['kind'] == null ? fuel(e) : statusText(e['kind'])} · ${money(e['amount'])}",
+          [
+            if (e['reversed'] == true) t('REVERSED', 'రద్దయింది'),
+            localTime(e['at']),
+            if (e['method'] != null) statusText(e['method']),
+            if (e['volume'] != null) litres(e['volume']),
+            e['label'],
+            e['customer'],
+            e['vehicle'],
+            e['reference'],
+            if (e['principal'] != null)
+              "${t('Principal', 'అసలు')} ${money(e['principal'])}",
+            if (e['interest'] != null)
+              "${t('Interest', 'వడ్డీ')} ${money(e['interest'])}",
+            if (limit == null) "\n#${e['id']}",
+          ].whereType<String>().where((v) => v.isNotEmpty).join('  '),
+          actions: [
+            if (e['kind'] == null || e['kind'] == 'REPAYMENT')
+              action(t('Receipt', 'రసీదు'), () => openReceipt(e['id'])),
+            if (manager &&
+                widget.api.proofs != null &&
+                ['PURCHASE', 'EXPENSE'].contains(e['kind']))
+              action(
+                t('Receipt photo', 'రసీదు ఫోటో'),
+                () => showDialog<void>(
+                  context: context,
+                  builder: (_) => ProofDialog(
+                    api: widget.api,
+                    station: data['stationId'],
+                    entry: e,
+                    te: te,
+                  ),
+                ),
+              ),
+          ],
+        ),
+    ];
+  }
+
+  Widget statement(Json c) => card(
+    c['name'],
+    [
+      c['phone'],
+      "${t('Credit limit', 'అరువు పరిమితి')} · ${money(c['limit'])}",
+      "${t('Principal', 'అసలు')} · ${money(c['principal'])}",
+      "${t('Interest', 'వడ్డీ')} · ${money(c['interest'])}",
+      "${t('Total due', 'మొత్తం బాకీ')} · ${money(c['principal'] + c['interest'])}",
+      "${t('Available', 'అందుబాటులో')} · ${money(c['available'])}",
+    ].whereType<String>().join('\n'),
+    actions: [
+      if (role == 'OWNER') action(t('Edit terms', 'నిబంధనలు'), () => terms(c)),
+      action(
+        t('History', 'చరిత్ర'),
+        () => showSheet(c['name'], history(account: c['id'])),
+      ),
+      if (manager) action(t('Collect', 'వసూలు'), () => collectPayment(c)),
+      action(t('Add driver', 'డ్రైవర్ చేర్చు'), () => addPerson(c['id'])),
+    ],
+  );
+  List<Widget> accounts() => [
+    label(t('Accounts', 'ఖాతాలు')),
+    if (manager)
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          action(
+            t('Add customer', 'ఖాతా తెరవండి'),
+            () => addPerson(null),
+            primary: true,
+          ),
+          if (role == 'OWNER') ...[
+            action(t('Link user', 'యూజర్ జతచేయండి'), link),
+            action(
+              t('Manager limit', 'మేనేజర్ పరిమితి'),
+              () => submitForm(
+                'policy',
+                t('Manager limit', 'మేనేజర్ పరిమితి'),
+                [Field('limit', t('Limit ₹', 'పరిమితి ₹'), digits: 2)],
+              ),
+            ),
+          ],
+        ],
+      ),
+    const SizedBox(height: 12),
+    if (manager)
+      TextFormField(
+        initialValue: search,
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search),
+          labelText: t('Name or phone', 'పేరు లేదా ఫోన్'),
+        ),
+        onChanged: (v) => setState(() => search = v.trim().toLowerCase()),
+      ),
+    gap,
+    for (final c in items('customers').where(
+      (c) => "${c['name']} ${c['phone']}".toLowerCase().contains(search),
+    )) ...[
+      statement(c),
+      for (final d in items('drivers').where((d) => d['customerId'] == c['id']))
+        card(
+          d['name'],
+          c['name'],
+          actions: [
+            action(
+              d['active']
+                  ? t('Disable driver', 'డ్రైవర్ అనుమతి రద్దు')
+                  : t('Enable driver', 'డ్రైవర్ అనుమతించు'),
+              () => toggle(d),
+            ),
+          ],
+        ),
+    ],
+  ];
+  Widget handover(Json s) {
+    final cash = s['cash'] - s['expectedCash'];
+    final meter = s['closing'] - s['expectedMeter'];
+    final discrepancy = cash != 0 || meter != 0;
+    final product = products
+        .where((p) => p['nozzle'] == s['nozzle'])
+        .firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        label(t('Shift handover', 'షిఫ్ట్ అప్పగింత')),
+        Panel(
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s['staff'] ?? '—',
+                      style: const TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      "${s['nozzle']} · ${fuelName(product?['name'] ?? '', te)}",
+                    ),
+                    Text(
+                      localTime(s['at']),
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              Pump(s['nozzle']),
+            ],
+          ),
+        ),
+        gap,
+        Panel(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t('Fuel sold', 'ఇంధన అమ్మకాలు'),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              ValueRow(
+                t('Meter change', 'మీటర్ మార్పు'),
+                litres(s['closing'] - s['opening']),
+              ),
+              ValueRow(
+                t('Billed volume', 'బిల్లు పరిమాణం'),
+                litres(s['expectedMeter'] - s['opening']),
+              ),
+              if (meter != 0) ValueRow(t('Difference', 'తేడా'), litres(meter)),
+            ],
+          ),
+        ),
+        gap,
+        Panel(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t('Cash count', 'నగదు లెక్క'),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              ValueRow(
+                t('Expected cash', 'అంచనా నగదు'),
+                money(s['expectedCash']),
+              ),
+              ValueRow(t('Counted cash', 'లెక్కించిన నగదు'), money(s['cash'])),
+              if (cash != 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: colors.error.withValues(alpha: .12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: ValueRow(
+                    cash < 0
+                        ? t('Cash shortage', 'నగదు కొరత')
+                        : t('Cash surplus', 'అదనపు నగదు'),
+                    money(cash.abs()),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        gap,
+        if (discrepancy)
+          Text(
+            t(
+              'The owner must review this difference before closing the shift.',
+              'షిఫ్ట్ ముగించే ముందు యజమాని తేడా తనిఖీ చేయాలి.',
+            ),
+            style: TextStyle(color: colors.error),
+          ),
+        if (manager && (!discrepancy || role == 'OWNER')) ...[
+          gap,
+          action(t('Verify', 'నిర్ధారించండి'), () => verify(s), primary: true),
+        ],
+        const Divider(height: 30),
+      ],
+    );
+  }
+
+  List<Widget> shifts() => [
+    if (manager && items('team').isNotEmpty)
+      OutlinedButton.icon(
+        onPressed: team,
+        icon: const Icon(Icons.groups_outlined),
+        label: Text(t('Station team', 'స్టేషన్ సిబ్బంది')),
+      ),
+    for (final s in items('shifts').where((s) => s['status'] == 'SUBMITTED'))
+      handover(s),
+    label(t('Attendance & shifts', 'హాజరు మరియు షిఫ్ట్‌లు')),
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (ownShift == null)
+          action(
+            t('Open shift', 'షిఫ్ట్ ప్రారంభించండి'),
+            openShift,
+            primary: true,
+          ),
+        action(t('Check in', 'హాజరు'), () => entry('CHECK_IN')),
+        action(t('Check out', 'నిష్క్రమణ'), () => entry('CHECK_OUT')),
+      ],
+    ),
+    const SizedBox(height: 12),
+    for (final s in items('shifts').where((s) => s['status'] != 'SUBMITTED'))
+      card(
+        "${s['staff']} · ${s['nozzle']}",
+        [
+          statusText(s['status']),
+          localTime(s['at']),
+          "${litres(s['opening'])} → ${litres(s['closing'])}",
+          if (s['cash'] != null) "${t('Cash', 'నగదు')} ${money(s['cash'])}",
+          if (s['expectedCash'] != null)
+            "${t('Expected', 'అంచనా')} ${money(s['expectedCash'])} · ${litres(s['expectedMeter'])}",
+        ].join('\n'),
+        actions: [
+          if (s['mine'] == true && s['status'] == 'OPEN')
+            action(t('Close shift', 'షిఫ్ట్ ముగించండి'), () => closeShift(s)),
+        ],
+      ),
+  ];
+
+  void team() => showSheet(t('Station team', 'స్టేషన్ సిబ్బంది'), [
+    for (final person in items('team'))
+      Panel(
+        ValueRow(person['name'] ?? '—', roleText(person['role'])),
+        margin: 8,
+        padding: 12,
+      ),
+    label(t('Recent attendance', 'ఇటీవలి హాజరు')),
+    for (final e in items(
+      'entries',
+    ).where((e) => ['CHECK_IN', 'CHECK_OUT'].contains(e['kind'])))
+      card(
+        e['staff'] ?? '—',
+        "${statusText(e['kind'])} · ${localTime(e['at'])}",
+      ),
+  ]);
+}

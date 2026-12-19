@@ -4,6 +4,17 @@
 /dist/
 /out/
 /node_modules/
+/.codex-attachments/
+node_modules/
+.next/
+apps/web/out/
+*.tsbuildinfo
+.wrangler/
+.vercel/
+playwright-report/
+test-results/
+.dev.vars
+apps/web/next-env.d.ts
 __pycache__/
 *.py[cod]
 
@@ -14,6 +25,10 @@ __pycache__/
 *.key
 *.pem
 secrets.*
+*-firebase-adminsdk-*.json
+service-account*.json
+google-services.json
+GoogleService-Info.plist
 
 # Local databases and backups
 *.db
