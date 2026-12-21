@@ -12,7 +12,7 @@ import type {
   Shift,
   State,
 } from './data';
-import { approvalDeadline, vehicleNumber } from './data';
+import { approvalDeadline, stationPhone, vehicleNumber } from './data';
 
 // Disposable, per-tab training data. This model has no network or persistence.
 // The Supabase RPC, never this class, authorizes live operations.
@@ -36,7 +36,7 @@ const id = () => crypto.randomUUID();
 const field = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const upper = (v: unknown) => field(v).toUpperCase();
 type Approval = RequestRow & { actor: Role; shiftId: string | null; driverId: string | null };
-type DriverInfo = Driver & { phone: string; transactionLimit?: number; dailyLimit?: number };
+type DriverInfo = Driver & { phone: string; transactionLimit: number | null; dailyLimit: number | null };
 type SaleProduct = Omit<Product, 'stock'> & { stock: number };
 function check(condition: unknown, message = 'FORBIDDEN'): asserts condition {
   if (!condition) throw new Error('BUNK_' + message);
@@ -46,10 +46,15 @@ function amount(v: unknown, message: string, min = 0, max = 100_000_000_000) {
   return v;
 }
 function phone(v: unknown) {
-  let normalized = field(v).replace(/[ ()-]/g, '');
-  if (/^\d{10}$/.test(normalized)) normalized = '+91' + normalized;
-  check(/^\+[1-9]\d{7,14}$/.test(normalized), 'INVALID_PHONE');
+  const normalized = stationPhone(field(v));
+  check(normalized, 'INVALID_PHONE');
   return normalized;
+}
+function driverLimits(p: Payload) {
+  return {
+    transactionLimit: p.transactionLimit == null ? null : amount(p.transactionLimit, 'INVALID_LIMIT'),
+    dailyLimit: p.dailyLimit == null ? null : amount(p.dailyLimit, 'INVALID_LIMIT'),
+  };
 }
 function name(v: unknown) {
   const label = field(v);
@@ -192,6 +197,8 @@ export class Demo {
     },
   ];
   private credentials = { CUSTOMER: 'demo-customer', DRIVER: 'demo-driver' };
+  // Disposable training codes stay out of snapshots, lists and retry responses.
+  private pickupCodes = new Map<string, string>();
   private keys = new Map<string, { hash: string; result: Payload }>();
   private members = new Set([this.customers[0].phone, this.drivers[0].phone]);
   private team: NonNullable<State['team']> = [
@@ -206,6 +213,7 @@ export class Demo {
   ];
   private bills: Bill[] = [];
   private entries: Entry[] = [];
+  private adjustments: NonNullable<State['adjustments']> = [];
   private requests: Approval[] = [];
   private shifts: Shift[] = [];
   get driverToken() {
@@ -501,6 +509,9 @@ export class Demo {
       sum(this.requests, (r) => (r.customerId === c.id && r.id !== exclude && reserved(r) ? r.amount : 0))
     );
   }
+  private requestRow({ actor, shiftId, ...row }: Approval): RequestRow {
+    return { advance: false, ...row, mine: actor === this.role };
+  }
   private state(now: number, p: Payload): State {
     const before = p.before ? Date.parse(String(p.before)) : Infinity;
     const local = (person: string) => this.admin || person === this.actor;
@@ -529,10 +540,13 @@ export class Demo {
         : {}),
       ...(this.role === 'OWNER' ? { accessMembers: this.access } : {}),
       customers,
+      ...(this.admin || this.role === 'CUSTOMER'
+        ? { adjustments: page(this.adjustments.filter((row) => this.admin || mine(row.customerId))) }
+        : {}),
       products: this.products.map((p) => (this.staff ? p : { ...p, stock: null, capacity: null })),
       drivers: this.drivers
         .filter((d) => this.admin || mine(d.customerId) || ownDriver(d.id))
-        .map(({ id, name, customerId, active }) => ({ id, name, customerId, active })),
+        .map(({ phone, ...driver }) => driver),
       bills: page(
         this.bills.filter((b) => local(b.staff) || mine(b.customerId) || ownDriver(b.driverId)),
       ).map((b) => ({ ...b, reference: this.staff ? b.reference : null })),
@@ -545,7 +559,7 @@ export class Demo {
         this.requests.filter(
           (r) => this.admin || r.actor === this.role || mine(r.customerId) || ownDriver(r.driverId),
         ),
-      ).map(({ actor, driverId, shiftId, ...row }) => ({ ...row, mine: actor === this.role })),
+      ).map((r) => this.requestRow(r)),
       shifts: page(this.shifts.filter((s) => local(s.staff))).map((s) => ({
         ...s,
         mine: s.staff === this.actor,
@@ -562,6 +576,7 @@ export class Demo {
     const now = this.clock();
     for (const request of this.requests) {
       if (approvalDeadline(request) <= now) request.status = 'EXPIRED';
+      if (request.advance && request.status !== 'APPROVED') this.pickupCodes.delete(request.id);
     }
     if (action === 'state') return this.state(now, p);
     const key = field(p.key);
@@ -571,22 +586,37 @@ export class Demo {
       action,
       Object.entries(p).sort(([a], [b]) => a.localeCompare(b)),
     ]);
-    const replay = key && action !== 'lookup' ? this.keys.get(key) : undefined;
+    const command = action !== 'lookup' && action !== 'find_advance';
+    const replay = key && command ? this.keys.get(key) : undefined;
     if (replay) {
       check(hash === replay.hash, 'KEY_CONFLICT');
       check(action !== 'issue_qr', 'ROTATE_QR');
       return { ...replay.result };
     }
     if (
-      ['request', 'sale', 'repay', 'open_shift', 'decide', 'start_fill', 'entry'].includes(action) &&
+      [
+        'request',
+        'sale',
+        'repay',
+        'open_shift',
+        'decide',
+        'start_fill',
+        'entry',
+        'preapprove',
+        'redeem',
+        'adjust_principal',
+      ].includes(action) &&
       !(action === 'entry' && p.kind === 'DISPUTE')
     ) {
       check(!this.entries.some((e) => e.kind === 'DAY_CLOSE' && day(e.at) === day(now)), 'DAY_CLOSED');
     }
-    if (this.role === 'ATTENDANT' && ['request', 'start_fill', 'sale', 'repay'].includes(action))
+    if (
+      this.role === 'ATTENDANT' &&
+      ['request', 'start_fill', 'find_advance', 'redeem', 'sale', 'repay'].includes(action)
+    )
       check(this.activeShift, 'SHIFT_REQUIRED');
     const result = this.execute(action, p, now);
-    if (key && action !== 'lookup') this.keys.set(key, { hash, result: result.id ? { id: result.id } : {} });
+    if (key && command) this.keys.set(key, { hash, result: result.id ? { id: result.id } : {} });
     return result;
   }
 
@@ -599,6 +629,7 @@ export class Demo {
       case 'terms':
       case 'customer':
       case 'driver':
+      case 'driver_limits':
       case 'toggle_driver':
       case 'set_access':
       case 'link':
@@ -608,11 +639,64 @@ export class Demo {
         check(this.role === 'CUSTOMER' || this.role === 'DRIVER');
         const key = this.role === 'DRIVER' ? driverId : null;
         for (const r of this.requests) {
-          if (r.customerId === accountId && r.driverId === key && waiting(r)) r.status = 'CANCELLED';
+          if (!r.advance && r.customerId === accountId && r.driverId === key && waiting(r))
+            r.status = 'CANCELLED';
         }
         const token = action === 'issue_qr' ? (id() + id()).replaceAll('-', '') : '';
         this.credentials[this.role] = token;
         return token ? { id: id(), token } : {};
+      }
+      case 'preapprove':
+        return this.preapprove(p, now);
+      case 'adjust_principal': {
+        check(this.role === 'OWNER');
+        const c = this.customers.find((c) => c.id === p.customerId);
+        check(c, 'ACCOUNT_UNAVAILABLE');
+        check(p.expectedPrincipal === c.principal, 'BALANCE_CHANGED');
+        const reason = field(p.reason);
+        const principal = amount(p.principal, 'INVALID_ADJUSTMENT', 0, c.principal + this.available(c));
+        const delta = principal - c.principal;
+        check(
+          delta !== 0 && reason.length >= 5 && reason.length <= 160 && !/\p{Cc}/u.test(reason),
+          'INVALID_ADJUSTMENT',
+        );
+        const row = { id: id(), at: stamp(now), customerId: c.id, delta, reason };
+        this.adjustments.unshift(row);
+        c.principal = principal;
+        return { id: row.id };
+      }
+      case 'cancel_advance': {
+        check(this.role === 'CUSTOMER');
+        const r = this.requests.find((r) => r.id === p.id);
+        check(r?.advance && r.customerId === accountId && r.status === 'APPROVED', 'ADVANCE_UNAVAILABLE');
+        r.status = 'CANCELLED';
+        this.pickupCodes.delete(r.id);
+        return { id: r.id };
+      }
+      case 'find_advance': {
+        check(this.staff);
+        check(p.token == null, 'ADVANCE_UNAVAILABLE');
+        const r = this.findByCode(p);
+        return { advances: [this.requestRow(r)] };
+      }
+      case 'redeem': {
+        check(this.staff);
+        const token = field(p.token);
+        const r = token ? this.forToken(token).find((r) => r.id === p.id) : this.findByCode(p);
+        check(r && r.id === p.id, 'ADVANCE_UNAVAILABLE');
+        check(vehicleNumber(p.vehicle) === r.vehicle, 'VEHICLE_MISMATCH');
+        const prod = this.product(r.productId);
+        check(
+          (!this.activeShift || this.activeShift.nozzle === prod.nozzle) &&
+            !this.shifts.some((s) => s.nozzle === prod.nozzle && s.status === 'OPEN' && s.id !== shiftId),
+          'PRODUCT_UNAVAILABLE',
+        );
+        this.checkSpend(r, now);
+        r.actor = this.role;
+        r.shiftId = shiftId;
+        r.status = 'DISPENSING';
+        this.pickupCodes.delete(r.id);
+        return { id: r.id };
       }
       case 'lookup':
       case 'request': {
@@ -633,6 +717,7 @@ export class Demo {
             principal: c.principal,
             interest: c.interest,
             driver,
+            advances: this.forToken(token).map((r) => this.requestRow(r)),
           };
         }
         const prod = this.product(p.productId);
@@ -677,6 +762,7 @@ export class Demo {
               ? this.role === 'CUSTOMER' && r.customerId === accountId
               : this.staff && r.actor === this.role && r.shiftId === shiftId,
           );
+          check(!r.advance, 'ADVANCE_UNAVAILABLE');
           check(r.status !== 'EXPIRED', 'REQUEST_EXPIRED');
           check(r.status === (approve ? 'PENDING' : 'APPROVED'), 'REQUEST_UNAVAILABLE');
           check(!approve || typeof p.approve === 'boolean', 'DECISION_REQUIRED');
@@ -699,6 +785,61 @@ export class Demo {
     }
   }
 
+  private preapprove(p: Payload, now: number) {
+    check(this.role === 'CUSTOMER');
+    const c = this.customers[0];
+    check(p.customerId == null || p.customerId === c.id);
+    const d = this.drivers.find((d) => d.id === p.driverId && d.customerId === c.id);
+    check(p.driverId == null || d?.active, 'DRIVER_UNAVAILABLE');
+    const product = this.product(p.productId);
+    const plate = vehicleNumber(p.vehicle);
+    check(plate, 'VEHICLE_INVALID');
+    const minutes = amount(p.minutes, 'INVALID_MINUTES', 15, 1440);
+    const r: Approval = {
+      id: id(),
+      advance: true,
+      actor: this.role,
+      mine: true,
+      shiftId: null,
+      customerId: c.id,
+      customer: c.name,
+      driverId: d?.id ?? null,
+      driver: d?.name ?? null,
+      productId: product.id,
+      rate: product.rate,
+      vehicle: plate,
+      amount: amount(p.amount, 'INSUFFICIENT_CREDIT', 1),
+      at: stamp(now),
+      expires: stamp(now + minutes * 60_000),
+      status: 'APPROVED',
+    };
+    this.checkSpend(r, now);
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+    this.pickupCodes.set(r.id, code);
+    this.requests.unshift(r);
+    return { id: r.id, code };
+  }
+  private forToken(token: string) {
+    if (!token || (token !== this.driverToken && token !== this.customerToken)) return [];
+    const driver = token === this.driverToken ? driverId : null;
+    return this.requests.filter(
+      (r) => r.advance && r.status === 'APPROVED' && r.customerId === accountId && r.driverId === driver,
+    );
+  }
+  private findByCode(p: Payload) {
+    const code = upper(p.code).replace(/[ -]/g, '');
+    const number = stationPhone(field(p.phone));
+    const r = this.requests.find(
+      (r) => r.advance && r.status === 'APPROVED' && this.pickupCodes.get(r.id) === code,
+    );
+    check(
+      r && this.customers.some((c) => c.id === r.customerId && c.phone === number),
+      'ADVANCE_UNAVAILABLE',
+    );
+    return r;
+  }
   private product(v: unknown) {
     const product = this.products.find((x) => x.id === v);
     check(product, 'PRODUCT_UNAVAILABLE');
@@ -709,8 +850,9 @@ export class Demo {
     check(c, 'ACCOUNT_UNAVAILABLE');
     check(r.amount <= this.available(c, r.id), 'INSUFFICIENT_CREDIT');
     if (!r.driverId) return;
-    const driver = this.drivers.find((d) => d.id === r.driverId);
-    check(driver?.active, 'DRIVER_UNAVAILABLE');
+    const driver = this.drivers.find((d) => d.id === r.driverId && d.customerId === c.id);
+    const memberId = r.driverId === driverId ? 'demo-DRIVER' : r.driverId;
+    check(driver?.active && !this.access.some((a) => a.id === memberId && !a.active), 'DRIVER_UNAVAILABLE');
     const used =
       sum(this.bills, (b) => (b.driverId === driver.id && day(b.at) === day(now) ? b.amount : 0)) +
       sum(this.requests, (b) => (b.driverId === driver.id && b.id !== r.id && reserved(b) ? b.amount : 0));
@@ -765,8 +907,13 @@ export class Demo {
       case 'terms': {
         check(owner);
         check(account, 'ACCOUNT_UNAVAILABLE');
+        const committed = account.limit - this.available(account);
+        if (p.targetAvailable != null) {
+          const available = amount(p.targetAvailable, 'INVALID_TERMS');
+          check(p.limit === committed + available, 'BALANCE_CHANGED');
+        }
         const terms = {
-          limit: amount(p.limit, 'INVALID_TERMS', account.limit - this.available(account)),
+          limit: amount(p.limit, 'INVALID_TERMS', committed),
           rateBps: amount(p.rateBps, 'INVALID_TERMS', 0, 10000),
           dueDays: amount(p.dueDays, 'INVALID_TERMS', 0, 3650),
           graceDays: amount(p.graceDays, 'INVALID_TERMS', 0, 3650),
@@ -785,22 +932,25 @@ export class Demo {
           name: name(p.name),
           phone: phone(p.phone),
           active: true,
-          transactionLimit:
-            p.transactionLimit == null ? undefined : amount(p.transactionLimit, 'DRIVER_LIMIT'),
-          dailyLimit: p.dailyLimit == null ? undefined : amount(p.dailyLimit, 'DRIVER_LIMIT'),
+          ...driverLimits(p),
         };
         check(!this.drivers.some((d) => d.phone === row.phone), 'DUPLICATE_DRIVER');
         this.drivers.push(row);
         return { id: row.id };
       }
+      case 'driver_limits':
       case 'toggle_driver': {
         const driver = this.drivers.find((d) => d.id === p.id);
         check(
-          driver &&
-            (this.admin || (this.role === 'CUSTOMER' && driver.customerId === accountId)) &&
-            typeof p.active === 'boolean',
+          driver && (this.admin || (this.role === 'CUSTOMER' && driver.customerId === accountId)),
           'DRIVER_UNAVAILABLE',
         );
+        if (action === 'driver_limits') {
+          check('transactionLimit' in p && 'dailyLimit' in p, 'INVALID_LIMIT');
+          Object.assign(driver, driverLimits(p));
+          return { id: driver.id };
+        }
+        check(typeof p.active === 'boolean', 'DRIVER_UNAVAILABLE');
         driver.active = p.active;
         if (!driver.active) {
           if (driver.id === driverId) this.credentials.DRIVER = '';
@@ -817,7 +967,8 @@ export class Demo {
             (r) =>
               member.id === 'demo-' + r.actor ||
               (member.id === 'demo-CUSTOMER' && r.customerId === accountId) ||
-              (member.id === 'demo-DRIVER' && r.driverId === driverId),
+              (member.role === 'DRIVER' &&
+                r.driverId === (member.id === 'demo-DRIVER' ? driverId : member.id)),
           );
           check(
             !this.shifts.some((sh) => sh.staff === member.name && sh.status === 'OPEN') &&
@@ -1065,7 +1216,7 @@ export class Demo {
         check(this.admin);
         check(
           this.shifts.every((s) => s.status === 'CLOSED') &&
-            !this.requests.some((r) => r.status === 'DISPENSING' || waiting(r)),
+            !this.requests.some((r) => r.status === 'DISPENSING' || (!r.advance && waiting(r))),
           'DAY_PENDING',
         );
         break;

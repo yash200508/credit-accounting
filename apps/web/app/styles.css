@@ -1768,6 +1768,25 @@ video {
     font-size: 34px;
   }
 }
+.sale .segments button {
+  white-space: normal;
+}
+.fuel-code {
+  display: block;
+  margin: 8px 0 0;
+  font: 700 clamp(16px, 4.25vw, 24px)/1.5 ui-monospace, monospace;
+  letter-spacing: .04em;
+  word-spacing: .1em;
+  user-select: all;
+}
+.driver-row {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.driver-row .inline {
+  margin-top: 10px;
+}
 @media print {
   header,
   button,

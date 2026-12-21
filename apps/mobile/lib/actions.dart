@@ -55,8 +55,9 @@ extension _StationActions on _DashboardState {
     List<Field> fields, {
     Json extra = const {},
     String? note,
+    String? Function(Json)? check,
   }) async {
-    final v = await ask(title, fields, note: note);
+    final v = await ask(title, fields, note: note, check: check);
     if (v != null) await run(action, {...v, ...extra});
   }
 
@@ -84,20 +85,8 @@ extension _StationActions on _DashboardState {
       phoneField(),
       if (id == null)
         Field('limit', t('Credit limit ₹', 'అరువు పరిమితి ₹'), digits: 2)
-      else ...[
-        Field(
-          'transactionLimit',
-          t('Per fill ₹', 'ఒక్కసారి ₹'),
-          digits: 2,
-          min: 1,
-        ),
-        Field(
-          'dailyLimit',
-          t('Daily limit ₹', 'రోజువారీ పరిమితి ₹'),
-          digits: 2,
-          min: 1,
-        ),
-      ],
+      else
+        ...driverLimitFields(),
     ],
     extra: {'customerId': ?id},
     note: role == 'MANAGER' && id == null
@@ -105,8 +94,141 @@ extension _StationActions on _DashboardState {
             'Manager limit ${money(data['managerLimit'])}',
             'మేనేజర్ పరిమితి ${money(data['managerLimit'])}',
           )
-        : null,
+        : id == null
+        ? null
+        : limitHelp,
+    check: id == null ? null : validateDriverLimits,
   );
+  String get limitHelp => t(
+    'Leave a field blank for no driver limit. Zero blocks fills. Account credit still applies.',
+    'పరిమితి లేకపోతే ఖాళీగా ఉంచండి. సున్నా పెడితే ఇంధనం తీసుకోలేరు. ఖాతా పరిమితి వర్తిస్తుంది.',
+  );
+  String? validateDriverLimits(Json v) => validDriverLimits(v)
+      ? null
+      : t(
+          'Choose limits up to ₹1,00,00,00,000.',
+          'గరిష్ఠ పరిమితి ₹1,00,00,00,000.',
+        );
+  List<Field> driverLimitFields([Json? driver]) => [
+    for (final pair in [
+      ('transactionLimit', t('Per fill ₹', 'ఒక్కసారి ₹')),
+      ('dailyLimit', t('Daily limit ₹', 'రోజువారీ పరిమితి ₹')),
+    ])
+      Field(
+        pair.$1,
+        pair.$2,
+        digits: 2,
+        required: false,
+        initial: driver?[pair.$1] == null ? '' : decimal(driver![pair.$1]),
+      ),
+  ];
+  String driverCap(Json d) {
+    String cap(String name) =>
+        d[name] == null ? t('No limit', 'పరిమితి లేదు') : money(d[name]);
+    return "${t('Per fill', 'ఒక్కసారి')} ${cap('transactionLimit')} · ${t('Daily', 'రోజుకు')} ${cap('dailyLimit')}";
+  }
+
+  Future<void> editDriverLimits(Json d) async {
+    final v = await ask(
+      d['name'],
+      driverLimitFields(d),
+      note: limitHelp,
+      check: validateDriverLimits,
+    );
+    if (v != null &&
+        await confirm(
+          t('Save driver limits?', 'డ్రైవర్ పరిమితులు మార్చాలా?'),
+          "${d['name']}\n${driverCap(v)}",
+        )) {
+      await run('driver_limits', {'id': d['id'], ...v});
+    }
+  }
+
+  Future<void> setAvailable(Json c) async {
+    final v = await ask(
+      t('Set available credit', 'అందుబాటులో అరువు మార్చు'),
+      [
+        Field(
+          'targetAvailable',
+          t('Available credit ₹', 'అందుబాటులో అరువు ₹'),
+          digits: 2,
+          initial: decimal(c['available']),
+        ),
+      ],
+      note: t(
+        'This adjusts the credit limit. Outstanding principal and reserved amounts are preserved.',
+        'అరువు పరిమితి మారుతుంది. అసలు బాకీ, నిలిపిన మొత్తం మారవు.',
+      ),
+      check: (v) => limitForAvailable(c, v['targetAvailable']) > 100000000000
+          ? t('Credit limit is too high.', 'అరువు పరిమితి చాలా ఎక్కువ.')
+          : null,
+    );
+    if (v == null || role != 'OWNER') return;
+    final limit = limitForAvailable(c, v['targetAvailable']);
+    if (await confirm(
+      t('Update credit limit?', 'అరువు పరిమితి మార్చాలా?'),
+      "${c['name']}\n${money(c['limit'])} → ${money(limit)}",
+    )) {
+      await run('terms', {
+        'customerId': c['id'],
+        'limit': limit,
+        ...v,
+        'rateBps': (c['rateBps'] as num).round(),
+        'graceDays': c['graceDays'],
+        'dueDays': c['dueDays'],
+      });
+    }
+  }
+
+  Future<void> adjustPrincipal(Json c) async {
+    final max = c['principal'] + c['available'];
+    final v = await ask(
+      t('Adjust outstanding principal', 'అసలు బాకీ సవరించు'),
+      [
+        Field(
+          'principal',
+          t('New principal ₹', 'కొత్త అసలు బాకీ ₹'),
+          digits: 2,
+          initial: decimal(c['principal']),
+        ),
+        Field(
+          'reason',
+          t('Reason (5–160 characters)', 'కారణం (5–160 అక్షరాలు)'),
+        ),
+      ],
+      note: t(
+        'Use this for a balance correction only. Use Collect to record a payment. This changes available credit and leaves a history entry.',
+        'బాకీ సవరణకు మాత్రమే వాడండి. చెల్లింపుకు వసూలు ఎంచుకోండి. ఈ మార్పు అరువును మారుస్తుంది, చరిత్రలో ఉంటుంది.',
+      ),
+      check: (v) {
+        if (v['principal'] == c['principal'] || v['principal'] > max) {
+          return t(
+            'Enter a different amount up to ${money(max)}.',
+            '${money(max)} వరకు వేరే మొత్తం నమోదు చేయండి.',
+          );
+        }
+        final length = (v['reason'] as String).runes.length;
+        return length < 5 || length > 160
+            ? t(
+                'Use 5–160 characters for the reason.',
+                'కారణం 5–160 అక్షరాల్లో రాయండి.',
+              )
+            : null;
+      },
+    );
+    if (v == null || role != 'OWNER') return;
+    if (await confirm(
+      t('Record this correction?', 'ఈ సవరణ నమోదు చేయాలా?'),
+      "${c['name']}\n${money(c['principal'])} → ${money(v['principal'])}\n${v['reason']}\n${t('No collection is recorded.', 'చెల్లింపు నమోదు కాదు.')}",
+    )) {
+      await run('adjust_principal', {
+        'customerId': c['id'],
+        'expectedPrincipal': c['principal'],
+        ...v,
+      });
+    }
+  }
+
   void terms(Json c) => submitForm(
     'terms',
     c['name'],
@@ -137,6 +259,24 @@ extension _StationActions on _DashboardState {
       ),
     ],
     extra: {'customerId': c['id']},
+    check: (v) {
+      if (v['limit'] < c['limit'] - c['available'] ||
+          v['limit'] > 100000000000) {
+        return t(
+          'Allow for outstanding principal and active approvals.',
+          'అసలు బాకీ, నిలిపిన మొత్తం కలిపి పరిమితి నిర్ణయించండి.',
+        );
+      }
+      if (v['rateBps'] > 10000 ||
+          v['dueDays'] > 3650 ||
+          v['graceDays'] > 3650) {
+        return t(
+          'Use up to 100% interest and 3,650 days.',
+          'గరిష్ఠ వడ్డీ 100%, గడువు 3,650 రోజులు.',
+        );
+      }
+      return null;
+    },
     note: t(
       'Interest and grace changes take effect tomorrow.',
       'వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి అమలు అవుతాయి.',
@@ -403,8 +543,8 @@ extension _StationActions on _DashboardState {
       if (!await confirm(
         t('Issue a new QR?', 'కొత్త QR జారీ చేయాలా?'),
         t(
-          'This replaces your previous code and cancels any unstarted requests for it.',
-          'పాత కోడ్, దానికి సంబంధించిన ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి.',
+          'This replaces your QR and cancels its unstarted requests. Advance approvals stay active.',
+          'పాత QR, దాని ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి. ముందస్తు అనుమతులు ఉంటాయి.',
         ),
       )) {
         return;
@@ -431,8 +571,8 @@ extension _StationActions on _DashboardState {
     if (await confirm(
       t('Revoke QR?', 'QR రద్దు చేయాలా?'),
       t(
-        'This also cancels unstarted requests.',
-        'ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి.',
+        'Unstarted requests for this QR will be cancelled. Cancel advance approvals separately.',
+        'QRకి సంబంధించిన ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి. ముందస్తు అనుమతులు విడిగా రద్దు చేయండి.',
       ),
     )) {
       qrToken = null;
@@ -650,6 +790,7 @@ extension _StationActions on _DashboardState {
       collectPayment(customer);
       return;
     }
+    if (!await useAdvance(customer, {'token': token}) || !mounted) return;
     final p = await chooseProduct();
     if (p == null || !mounted) return;
     final vehicle = await ask(customer['name'], [

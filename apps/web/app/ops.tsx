@@ -557,7 +557,7 @@ function CloseDay() {
   const active = s.requests.filter(
     (x) =>
       x.status === 'DISPENSING' ||
-      (['APPROVED', 'PENDING'].includes(x.status) && Date.parse(x.expires) > Date.now()),
+      (!x.advance && ['APPROVED', 'PENDING'].includes(x.status) && Date.parse(x.expires) > Date.now()),
   ).length;
   const post = () => {
     if (

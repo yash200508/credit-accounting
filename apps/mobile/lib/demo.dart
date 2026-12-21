@@ -18,11 +18,15 @@ class DemoStation {
   ({String token, String shiftId, DateTime expires})? _collection;
   final _codes = {'DRIVER': 'BUNKWISE-DEMO-${const Uuid().v4()}'};
 
+  final _advanceCodes = <String, String>{};
+  final adjustments = <Json>[];
+
   void _revoke(String role) {
     _codes.remove(role);
     final driverId = role == 'DRIVER' ? 'arjun' : null;
     for (final r in requests) {
-      if (r['driverId'] == driverId &&
+      if (r['advance'] != true &&
+          r['driverId'] == driverId &&
           ['PENDING', 'APPROVED'].contains(r['status'])) {
         r['status'] = 'CANCELLED';
       }
@@ -59,6 +63,7 @@ class DemoStation {
   final accounts = <Json>[
     {
       'name': 'Kiran Logistics',
+      'phone': '+12025550123',
       'id': 'k',
       'limit': 5000000,
       'principal': 1680000,
@@ -81,7 +86,14 @@ class DemoStation {
     },
   ];
   final drivers = <Json>[
-    {'customerId': 'k', 'name': 'Arjun Rao', 'id': 'arjun', 'active': true},
+    {
+      'customerId': 'k',
+      'name': 'Arjun Rao',
+      'id': 'arjun',
+      'active': true,
+      'transactionLimit': 500000,
+      'dailyLimit': 1000000,
+    },
   ];
   int managerLimit = 2000000;
   String at([int minutes = 0]) =>
@@ -219,7 +231,8 @@ class DemoStation {
             requests.any(
               (r) =>
                   r['status'] == 'DISPENSING' ||
-                  (const {'PENDING', 'APPROVED'}.contains(r['status']) &&
+                  (r['advance'] != true &&
+                      const {'PENDING', 'APPROVED'}.contains(r['status']) &&
                       !isExpired(r, now())),
             )) {
           throw StateError('Pending shifts or approvals');
@@ -249,6 +262,50 @@ class DemoStation {
       'shiftId': 'shift',
     },
   ];
+  Json? _eligibleDriver(Object? id) {
+    if (id == null) return null;
+    final row = drivers
+        .where(
+          (d) => d['id'] == id && d['customerId'] == 'k' && d['active'] == true,
+        )
+        .firstOrNull;
+    if (row == null) throw StateError('BUNK_DRIVER_UNAVAILABLE');
+    return row;
+  }
+
+  void _checkSpend(Object? driverId, int amount, {Json? existing}) {
+    if (amount <= 0 ||
+        amount > accounts.first['available'] + (existing?['amount'] ?? 0)) {
+      throw StateError('BUNK_INSUFFICIENT_CREDIT');
+    }
+    final d = _eligibleDriver(driverId);
+    if (d == null) return;
+    final reserved = requests.where(
+      (r) =>
+          r['driverId'] == driverId &&
+          r != existing &&
+          const {'DISPENSING', 'APPROVED'}.contains(r['status']),
+    );
+    String day(DateTime t) => t
+        .toUtc()
+        .add(const Duration(hours: 5, minutes: 30))
+        .toIso8601String()
+        .split('T')
+        .first;
+    final previous = bills.where(
+      (b) =>
+          b['driverId'] == driverId &&
+          day(DateTime.parse(b['at'])) == day(now()),
+    );
+    final used = previous
+        .followedBy(reserved)
+        .fold<int>(0, (sum, r) => sum + (r['amount'] as int));
+    if (d['transactionLimit'] != null && amount > d['transactionLimit'] ||
+        d['dailyLimit'] != null && used + amount > d['dailyLimit']) {
+      throw StateError('BUNK_DRIVER_LIMIT');
+    }
+  }
+
   int seq = 163;
   Endpoint session(String role) => (action, v) async {
     final staff = demoNames[role]!.$3;
@@ -342,6 +399,7 @@ class DemoStation {
     final currentTime = now();
     for (final r in requests) {
       if (isExpired(r, currentTime)) r['status'] = 'EXPIRED';
+      if (r['status'] != 'APPROVED') _advanceCodes.remove(r['id']);
     }
     final reserved = requests
         .where((r) => ['DISPENSING', 'APPROVED'].contains(r['status']))
@@ -350,6 +408,24 @@ class DemoStation {
       c['available'] =
           c['limit'] - c['principal'] - (c == account ? reserved : 0);
     }
+    Json? matchingAdvance() {
+      final code = v['code'];
+      final phone = v['phone'];
+      if (code is! String ||
+          phone is! String ||
+          stationPhone(phone) != account['phone']) {
+        return null;
+      }
+      return requests
+          .where(
+            (r) =>
+                r['advance'] == true &&
+                r['status'] == 'APPROVED' &&
+                _advanceCodes[r['id']] == code,
+          )
+          .firstOrNull;
+    }
+
     switch (action) {
       case 'state':
         return jsonDecode(
@@ -370,6 +446,10 @@ class DemoStation {
                           {...p, 'stock': null, 'capacity': null},
                       ],
                 if (admin) 'suppliers': suppliers,
+                if (admin || customer)
+                  'adjustments': adjustments
+                      .where((a) => admin || a['customerId'] == account['id'])
+                      .toList(),
                 'customers': admin
                     ? accounts
                     : customer
@@ -431,6 +511,89 @@ class DemoStation {
           _codes[role] = 'BUNKWISE-DEMO-${const Uuid().v4()}';
           return {'token': _codes[role]};
         }
+      case 'preapprove':
+        if (!customer || p == null || v['amount'] is! int) {
+          throw StateError('BUNK_FORBIDDEN');
+        }
+        final minutes = v['minutes'];
+        if (minutes is! int || minutes < 15 || minutes > 1440) {
+          throw StateError('BUNK_INVALID_MINUTES');
+        }
+        final d = _eligibleDriver(v['driverId']);
+        _checkSpend(v['driverId'], v['amount']);
+        final code = const Uuid().v4().replaceAll('-', '').toUpperCase();
+        _advanceCodes[id] = code.substring(0, 8) + code.substring(24);
+        requests.insert(0, {
+          'id': id,
+          'at': at(),
+          'expires': at(-minutes),
+          'status': 'APPROVED',
+          'advance': true,
+          'customerId': account['id'],
+          'customer': account['name'],
+          'driverId': d?['id'],
+          'driver': d?['name'],
+          'vehicle': detail['vehicle'],
+          'amount': v['amount'],
+          'productId': p['id'],
+          'rate': p['rate'],
+        });
+        return {'id': id, 'code': _advanceCodes[id]};
+      case 'cancel_advance':
+        if (!customer ||
+            q == null ||
+            q['customerId'] != account['id'] ||
+            q['advance'] != true ||
+            q['status'] != 'APPROVED') {
+          throw StateError('BUNK_ADVANCE_UNAVAILABLE');
+        }
+        q['status'] = 'CANCELLED';
+        _advanceCodes.remove(q['id']);
+        return {'id': q['id']};
+      case 'find_advance':
+        final match = matchingAdvance();
+        if (!canBill(role) || match == null) {
+          throw StateError('BUNK_ADVANCE_UNAVAILABLE');
+        }
+        return {
+          'advances': [Json.from(match)],
+        };
+      case 'redeem':
+        if (!canBill(role) ||
+            q == null ||
+            q['advance'] != true ||
+            q['status'] != 'APPROVED' ||
+            q['customerId'] != account['id']) {
+          throw StateError('BUNK_ADVANCE_UNAVAILABLE');
+        }
+        final wanted = q['driverId'] == null ? 'CUSTOMER' : 'DRIVER';
+        final qr =
+            v['token'] is String &&
+            _codes[wanted] == v['token'] &&
+            (wanted == 'CUSTOMER' || q['driverId'] == 'arjun');
+        if (!qr && matchingAdvance() != q) {
+          throw StateError('BUNK_ADVANCE_UNAVAILABLE');
+        }
+        if (detail['vehicle'] != q['vehicle']) {
+          throw StateError('BUNK_VEHICLE_MISMATCH');
+        }
+        if (role == 'ATTENDANT' && mine == null) {
+          throw StateError('BUNK_SHIFT_REQUIRED');
+        }
+        final nozzle = products.firstWhere(
+          (p) => p['id'] == q['productId'],
+        )['nozzle'];
+        if (mine != null && mine['nozzle'] != nozzle) {
+          throw StateError('BUNK_PRODUCT_UNAVAILABLE');
+        }
+        _checkSpend(q['driverId'], q['amount'], existing: q);
+        q.addAll({
+          'status': 'DISPENSING',
+          'staff': staff,
+          'shiftId': mine?['id'],
+        });
+        _advanceCodes.remove(q['id']);
+        return {'id': q['id']};
       case 'lookup':
       case 'request':
         final token = v['token'];
@@ -450,8 +613,19 @@ class DemoStation {
               expires: now().add(const Duration(minutes: 5)),
             );
           }
-          return {...account, 'driver': name};
+          return {
+            ...account,
+            'driver': name,
+            'advances': [
+              for (final r in requests)
+                if (r['status'] == 'APPROVED' &&
+                    r['advance'] == true &&
+                    r['driverId'] == (fromDriver ? 'arjun' : null))
+                  Json.from(r),
+            ],
+          };
         }
+        _checkSpend(fromDriver ? 'arjun' : null, v['amount']);
         requests.insert(0, {
           ...m,
           ...detail,
@@ -469,12 +643,17 @@ class DemoStation {
             v['approve'] && q!['amount'] > account['available']) {
           throw StateError('Invalid approval');
         }
+        if (v['approve'] == true) _checkSpend(q!['driverId'], q['amount']);
         q!['status'] = v['approve'] ? 'APPROVED' : 'REJECTED';
       case 'start_fill':
-        if (q?['status'] != 'APPROVED' || q?['staff'] != staff) {
+        if (!canBill(role) ||
+            q?['advance'] == true ||
+            q?['status'] != 'APPROVED' ||
+            q?['staff'] != staff) {
           throw StateError('Approval missing');
         }
-        q!['status'] = 'DISPENSING';
+        _checkSpend(q!['driverId'], q['amount'], existing: q);
+        q['status'] = 'DISPENSING';
       case 'cancel_fill':
         if (!admin ||
             !['PENDING', 'APPROVED', 'DISPENSING'].contains(q?['status'])) {
@@ -482,9 +661,25 @@ class DemoStation {
         }
         q!['status'] = 'CANCELLED';
       case 'sale':
+        if (!canBill(role) ||
+            p == null ||
+            v['amount'] is! int ||
+            v['amount'] <= 0 ||
+            v['volume'] is! int ||
+            v['volume'] <= 0 ||
+            v['volume'] > p['stock']) {
+          throw StateError('Invalid bill');
+        }
+        final price = q?['rate'] ?? p['rate'];
+        if (costOf(v['volume'], price) != v['amount'] &&
+            volumeOf(v['amount'], price) != v['volume']) {
+          throw StateError('Invalid bill');
+        }
         if (v['method'] == 'CREDIT') {
           if (q?['status'] != 'DISPENSING' ||
               q?['staff'] != staff ||
+              q?['shiftId'] != mine?['id'] ||
+              q?['productId'] != p['id'] ||
               detail['vehicle'] != q?['vehicle'] ||
               v['amount'] > q?['amount']) {
             throw StateError('Approval missing');
@@ -498,7 +693,7 @@ class DemoStation {
             'approvedAmount': q['amount'],
           });
         }
-        p!['stock'] -= v['volume'];
+        p['stock'] -= v['volume'];
         daily['sales'] += v['amount'];
         daily['volume'] += v['volume'];
         daily['bills']++;
@@ -581,14 +776,91 @@ class DemoStation {
           'graceDays': 0,
         });
       case 'driver':
+        final exists = accounts.any(
+          (c) =>
+              c['id'] == v['customerId'] && (admin || customer && c == account),
+        );
+        if (!exists ||
+            !validDriverLimits({
+              'transactionLimit': null,
+              'dailyLimit': null,
+              ...v,
+            })) {
+          throw StateError('BUNK_INVALID_LIMIT');
+        }
         drivers.add({...m, ...detail, 'active': true});
       case 'policy':
         managerLimit = v['limit'];
       case 'terms':
-        accounts.firstWhere((c) => c['id'] == v['customerId']).addAll(detail);
+      case 'adjust_principal':
+        if (role != 'OWNER') throw StateError('BUNK_FORBIDDEN');
+        final c = accounts.firstWhere((c) => c['id'] == v['customerId']);
+        if (action == 'terms') {
+          if (v['targetAvailable'] != null &&
+              limitForAvailable(c, v['targetAvailable']) != v['limit']) {
+            throw StateError('BUNK_BALANCE_CHANGED');
+          }
+          if (v['limit'] < c['limit'] - c['available'] ||
+              v['limit'] > 100000000000 ||
+              v['rateBps'] < 0 ||
+              v['rateBps'] > 10000 ||
+              v['dueDays'] < 0 ||
+              v['dueDays'] > 3650 ||
+              v['graceDays'] < 0 ||
+              v['graceDays'] > 3650) {
+            throw StateError('BUNK_INVALID_TERMS');
+          }
+          for (final key in ['limit', 'dueDays', 'graceDays', 'rateBps']) {
+            c[key] = v[key];
+          }
+        } else {
+          final reason = (v['reason'] as String?)?.trim() ?? '';
+          if (v['expectedPrincipal'] != c['principal']) {
+            throw StateError('BUNK_BALANCE_CHANGED');
+          }
+          if (v['principal'] is! int ||
+              v['principal'] < 0 ||
+              v['principal'] == c['principal'] ||
+              v['principal'] > c['principal'] + c['available'] ||
+              reason.runes.length < 5 ||
+              reason.runes.length > 160) {
+            throw StateError('BUNK_INVALID_ADJUSTMENT');
+          }
+          adjustments.insert(0, {
+            'id': id,
+            'at': at(),
+            'customerId': c['id'],
+            'reason': reason,
+            'delta': v['principal'] - c['principal'],
+          });
+          c['principal'] = v['principal'];
+        }
+      case 'driver_limits':
       case 'toggle_driver':
-        drivers.firstWhere((d) => d['id'] == v['id'])['active'] = v['active'];
-        if (v['id'] == 'arjun' && v['active'] == false) _revoke('DRIVER');
+        final d = drivers.firstWhere((d) => d['id'] == v['id']);
+        if (!admin && !(customer && d['customerId'] == account['id'])) {
+          throw StateError('BUNK_FORBIDDEN');
+        }
+        if (action == 'driver_limits') {
+          if (!validDriverLimits(v)) throw StateError('BUNK_INVALID_LIMIT');
+          d.addAll({
+            'transactionLimit': v['transactionLimit'],
+            'dailyLimit': v['dailyLimit'],
+          });
+        } else {
+          d['active'] = v['active'];
+          if (v['active'] == false) {
+            if (d['id'] == 'arjun') _revoke('DRIVER');
+            for (final r in requests.where(
+              (r) =>
+                  r['driverId'] == d['id'] &&
+                  ['PENDING', 'APPROVED'].contains(r['status']),
+            )) {
+              r['status'] = 'CANCELLED';
+              _advanceCodes.remove(r['id']);
+            }
+          }
+        }
       default:
         throw UnsupportedError(action);
     }

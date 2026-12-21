@@ -242,6 +242,83 @@ test('connected credit request, partial fill, repayment and verified shift persi
   await expect(sale).toContainText('₹424');
 });
 
+test('customer preapproves a driver and staff use the saved code once without a phone', async ({
+  browser,
+}) => {
+  const customer = await openLogin(browser, true);
+  const firstRead = customer.waitForResponse(
+    (r) =>
+      r.url() === api + '/rest/v1/rpc/bunk' &&
+      r.request().method() === 'POST' &&
+      r.request().postDataJSON().action === 'state',
+  );
+  await signIn(customer, 'Customer');
+  await checkRole(customer, 'Customer');
+  const initial = await (await firstRead).json();
+  const account = initial.customers[0];
+  const product = initial.products.find((p: { nozzle: string }) => p.nozzle === 'P1');
+  const driver = initial.drivers.find(
+    (d: { active: boolean; customerId: string }) => d.active && d.customerId === account.id,
+  );
+  expect(product.rate).toBe(10600);
+  expect(account.available).toBeGreaterThanOrEqual(50000);
+  await inside(customer, 'Approve in advance').click();
+  await customer.getByLabel('Who will collect fuel?').selectOption(driver.id);
+  await customer.getByLabel('Fuel and nozzle').selectOption(product.id);
+  await customer.getByLabel('Vehicle number').fill('AP 16 ZX 6590');
+  await customer.getByLabel('Maximum amount (₹)').fill('500');
+  customer.once('dialog', (d) => d.accept());
+  await inside(customer, 'Approve one fill').click();
+  const code = (await customer.locator('.fuel-code').innerText()).replaceAll(' ', '');
+  if (!/^[0-9A-F]{16}$/.test(code)) throw Error('Missing one-time fuel code');
+  await inside(customer, 'Done').click();
+  await expect(customer.locator('.fuel-code')).toHaveCount(0);
+
+  // The previous shift is closed. A manager can post a direct station sale.
+  const manager = await openLogin(browser);
+  await signIn(manager, 'Manager');
+  await checkRole(manager, 'Manager');
+  async function lookup() {
+    await button(manager, 'Sales').click();
+    await inside(manager, 'New sale').click();
+    await manager.getByLabel('Payment method').selectOption('CREDIT');
+    await inside(manager, 'No phone? Use code').click();
+    await manager.getByLabel('Customer phone number').fill(account.phone);
+    await expect(inside(manager, 'Find approval')).toBeDisabled();
+    await manager.getByLabel('One-time fuel code').fill(code);
+    await inside(manager, 'Find approval').click();
+  }
+  await lookup();
+  const start = inside(manager, 'Use approval and start dispensing');
+  await expect(start).toBeDisabled();
+  await expect(inside(manager, 'Request approval')).toHaveCount(0);
+  await manager.getByLabel('Confirm vehicle number').fill('AP 16 ZX 6590');
+  await start.click();
+  await inside(manager, '1').click();
+  manager.once('dialog', (d) => d.accept());
+  await inside(manager, 'Create bill for ₹106').click();
+  await expect(manager.getByRole('heading', { name: 'Fuel receipt' })).toBeVisible();
+  await expect(manager.locator('main')).toContainText('₹394');
+  await inside(manager, 'Done').click();
+  await lookup();
+  await expect(manager.getByRole('alert').filter({ hasText: 'No usable approval found' })).toBeVisible();
+  await expect(start).toHaveCount(0);
+
+  const finalRead = customer.waitForResponse(
+    (r) =>
+      r.url() === api + '/rest/v1/rpc/bunk' &&
+      r.request().method() === 'POST' &&
+      r.request().postDataJSON().action === 'state',
+  );
+  await customer.reload();
+  const after = await (await finalRead).json();
+  expect(after.customers[0].available).toBe(account.available - 10600);
+  expect(after.customers[0].principal).toBe(account.principal + 10600);
+  expect(after.bills.filter((b: { vehicle: string }) => b.vehicle === 'AP 16 ZX 6590')).toHaveLength(1);
+  await signOut(manager);
+  await signOut(customer);
+});
+
 test('simulated recovery sets a new password and keeps the customer role', async ({ browser }) => {
   const customer = await openLogin(browser, true);
   const {

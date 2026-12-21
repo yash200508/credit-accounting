@@ -107,12 +107,19 @@ Future<Json?> collect(
                                 : null,
                             errorMaxLines: 3,
                           ),
-                          textCapitalization: field.id == 'vehicle'
+                          textCapitalization:
+                              field.id == 'vehicle' || field.id == 'code'
                               ? TextCapitalization.characters
                               : TextCapitalization.none,
-                          autocorrect: field.id != 'vehicle',
+                          autocorrect:
+                              field.id != 'vehicle' && field.id != 'code',
+                          enableSuggestions: field.id != 'code',
+                          obscureText: field.id == 'code',
                           minLines: 1,
-                          maxLines: field.digits == null && field.id != 'phone'
+                          maxLines:
+                              field.digits == null &&
+                                  field.id != 'phone' &&
+                                  field.id != 'code'
                               ? 2
                               : 1,
                           keyboardType: field.id == 'phone'

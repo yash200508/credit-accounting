@@ -16,7 +16,17 @@ import {
   ReceiptText,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { approvalDeadline, vehicleNumber, money, litres, scaled, type Method, type Payload, decimal } from './data';
+import { FindAdvance, RedeemAdvance, type AdvanceMatch } from './advances';
+import {
+  approvalDeadline,
+  vehicleNumber,
+  money,
+  litres,
+  scaled,
+  type Method,
+  type Payload,
+  decimal,
+} from './data';
 import {
   useApp,
   Link,
@@ -106,11 +116,11 @@ export function MyQR() {
   const driver = s.role === 'DRIVER';
   async function change(revoke = false) {
     if (
-      (revoke || qr || s.requests.some((q) => ['APPROVED', 'PENDING'].includes(q.status))) &&
+      (revoke || qr || s.requests.some((q) => !q.advance && ['APPROVED', 'PENDING'].includes(q.status))) &&
       !confirm(
         t(
-          'Your previous code and its pending approvals will be cancelled. Continue?',
-          'పాత కోడ్, దాని పెండింగ్ అనుమతులు రద్దవుతాయి. కొనసాగాలా?',
+          'Cancel the old QR and its open requests? Advance approvals remain active.',
+          'పాత QR, దాని పెండింగ్ అభ్యర్థనలను రద్దు చేయాలా? ముందస్తు అనుమతులు కొనసాగుతాయి.',
         ),
       )
     )
@@ -248,6 +258,15 @@ export function Sale() {
     [byVolume, unit] = useState(!!q);
   const [customer, lookup] = useState<Payload | null>(null),
     [token, scan] = useState('');
+  const [match, showMatch] = useState<AdvanceMatch | null>(null);
+  const [phoneSearch, searchByPhone] = useState(false);
+  function resetLookup() {
+    showMatch(null);
+    lookup(null);
+    plate('');
+    scan('');
+    set('');
+  }
   const product = products.find((x) => x.id === chosen),
     credit = method === 'CREDIT',
     requesting = credit && !q,
@@ -267,15 +286,21 @@ export function Sale() {
     if (!result) return;
     if (collect) {
       // Attendants can see this account's balances only after an authorized scan.
-      const principal = Number(result.principal), interest = Number(result.interest);
-      const due = Number.isSafeInteger(principal) && Number.isSafeInteger(interest)
-        ? { principal, interest }
-        : undefined;
+      const principal = Number(result.principal),
+        interest = Number(result.interest);
+      const due =
+        Number.isSafeInteger(principal) && Number.isSafeInteger(interest)
+          ? { principal, interest }
+          : undefined;
       go('repay', String(result.id), String(result.name), due);
       return;
     }
     lookup(result);
     scan(raw.trim());
+    if (Array.isArray(result.advances) && result.advances.length) {
+      showMatch({ rows: result.advances, proof: { token: raw.trim() } });
+      window.scrollTo(0, 0);
+    }
   }
   if (route.view === 'fill' && (!q || q.status !== 'DISPENSING' || !q.mine))
     return <PageTitle title={t('Fill unavailable', 'అందుబాటులో లేదు')} />;
@@ -294,6 +319,14 @@ export function Sale() {
         <PageTitle title={title} />
         <Scanner found={found} />
       </div>
+    );
+  if (requesting && match)
+    return (
+      <RedeemAdvance
+        match={match}
+        clear={resetLookup}
+        request={customer && token ? () => showMatch(null) : undefined}
+      />
     );
   if (!product)
     return (
@@ -315,7 +348,12 @@ export function Sale() {
   async function submit() {
     if (!product || !value || busy || over || registration === null) return;
     if (requesting) {
-      const result = await run('request', { token, vehicle: registration, productId: product.id, amount: value });
+      const result = await run('request', {
+        token,
+        vehicle: registration,
+        productId: product.id,
+        amount: value,
+      });
       if (result) go('request', String(result.id));
       return;
     }
@@ -355,7 +393,8 @@ export function Sale() {
             onChange={(e) => {
               pay(e.target.value as Method);
               unit(false);
-              set('');
+              searchByPhone(false);
+              resetLookup();
             }}
           >
             {['CASH', 'UPI', 'CARD', 'BANK', 'CREDIT'].map((v) => (
@@ -416,7 +455,26 @@ export function Sale() {
             </label>
           )}
           {requesting && !customer ? (
-            <Scanner found={found} />
+            <>
+              <div className="segments">
+                <button aria-pressed={!phoneSearch} onClick={() => searchByPhone(false)} disabled={busy}>
+                  {t('Scan QR', 'QR స్కాన్')}
+                </button>
+                <button aria-pressed={phoneSearch} onClick={() => searchByPhone(true)} disabled={busy}>
+                  {t('No phone? Use code', 'ఫోన్ లేదా? కోడ్ వాడండి')}
+                </button>
+              </div>
+              {phoneSearch ? (
+                <FindAdvance
+                  found={(result) => {
+                    showMatch(result);
+                    window.scrollTo(0, 0);
+                  }}
+                />
+              ) : (
+                <Scanner found={found} />
+              )}
+            </>
           ) : (
             <>
               {credit && (
@@ -431,13 +489,7 @@ export function Sale() {
                     </div>
                   </div>
                   {requesting ? (
-                    <button
-                      aria-label="Scan"
-                      onClick={() => {
-                        lookup(null);
-                        plate('');
-                      }}
-                    >
+                    <button aria-label="Scan" onClick={resetLookup}>
                       <ScanLine />
                     </button>
                   ) : (
@@ -463,13 +515,17 @@ export function Sale() {
                       value={vehicle}
                       aria-invalid={invalidPlate}
                       aria-describedby="plate-help"
-                      onChange={(e) => plate(e.target.value.replace(/[a-z]/g, (letter) => letter.toUpperCase()))}
+                      onChange={(e) =>
+                        plate(e.target.value.replace(/[a-z]/g, (letter) => letter.toUpperCase()))
+                      }
                     />
                   </label>
                   <small id="plate-help" className={invalidPlate ? 'danger' : ''} aria-live="polite">
                     {invalidPlate && t('Invalid vehicle number. ', 'వాహనం నంబర్ సరిగా లేదు. ')}
-                    {t('State or BH format, e.g. AP 16 AB 2486 or 24 BH 1234 AA.',
-                      'రాష్ట్రం లేదా BH నంబర్. ఉదాహరణకు AP 16 AB 2486 లేదా 24 BH 1234 AA.')}
+                    {t(
+                      'State or BH format, e.g. AP 16 AB 2486 or 24 BH 1234 AA.',
+                      'రాష్ట్రం లేదా BH నంబర్. ఉదాహరణకు AP 16 AB 2486 లేదా 24 BH 1234 AA.',
+                    )}
                   </small>
                 </div>
               )}
@@ -508,108 +564,122 @@ export function Sale() {
             </>
           )}
         </section>
-        <section className="panel stack keypad">
-          <div className="between">
-            <h2>{requesting ? t('Maximum amount', 'గరిష్ఠ మొత్తం') : t('Fuel dispensed', 'ఇచ్చిన ఇంధనం')}</h2>
-            {!requesting && (
-              <div className="segments">
-                {[true, false].map((v) => (
-                  <button
-                    key={String(v)}
-                    aria-pressed={byVolume === v}
-                    onClick={() => {
-                      unit(v);
-                      set('');
-                    }}
-                  >
-                    {v ? t('Litres', 'లీటర్లు') : t('Amount', 'మొత్తం')}
+        {requesting && !customer && phoneSearch ? (
+          <section className="panel stack">
+            <h2>{t('Phone-free purchase', 'ఫోన్ లేకుండా కొనుగోలు')}</h2>
+            <p>
+              {t(
+                'The customer must approve in advance. A phone number alone cannot authorize fuel.',
+                'ఖాతాదారు ముందే అనుమతించాలి. ఫోన్ నంబర్ ఒక్కటే ఇంధనం ఇవ్వడానికి సరిపోదు.',
+              )}
+            </p>
+          </section>
+        ) : (
+          <section className="panel stack keypad">
+            <div className="between">
+              <h2>{requesting ? t('Maximum amount', 'గరిష్ఠ మొత్తం') : t('Fuel dispensed', 'ఇచ్చిన ఇంధనం')}</h2>
+              {!requesting && (
+                <div className="segments">
+                  {[true, false].map((v) => (
+                    <button
+                      key={String(v)}
+                      aria-pressed={byVolume === v}
+                      onClick={() => {
+                        unit(v);
+                        set('');
+                      }}
+                    >
+                      {v ? t('Litres', 'లీటర్లు') : t('Amount', 'మొత్తం')}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="center">
+              <div
+                className="amount"
+                style={{ fontSize: amount.length >= 7 ? 'clamp(22px,6.2vw,37px)' : undefined }}
+              >
+                {!byVolume && '₹'}
+                <input
+                  aria-label={byVolume ? 'Litres' : 'Amount'}
+                  inputMode="decimal"
+                  placeholder="0"
+                  onFocus={() => focus(true)}
+                  onBlur={() => focus(false)}
+                  value={
+                    !typing && amount && !amount.includes('.')
+                      ? Number(amount).toLocaleString('en-IN')
+                      : amount
+                  }
+                  onChange={(e) => enter(e.target.value.replaceAll(',', ''))}
+                  style={{
+                    width:
+                      Math.max(1, amount.length) * 0.63 +
+                      (!typing && !amount.includes('.') && amount.length > 3 ? 0.46 : 0) +
+                      'em',
+                  }}
+                />
+                {byVolume && ' L'}
+              </div>
+              {q
+                ? t('Maximum ', 'గరిష్ఠం ') + litres(Math.floor((max * 1000) / price))
+                : litres(ml) + ' · ' + money(price) + '/L'}
+            </div>
+            {!byVolume && (
+              <div className="presets">
+                {[500, 1000, 2000, 5000].map((n) => (
+                  <button aria-pressed={value === n * 100} key={n} onClick={() => set('' + n)}>
+                    {money(n * 100)}
                   </button>
                 ))}
               </div>
             )}
-          </div>
-          <div className="center">
-            <div
-              className="amount"
-              style={{ fontSize: amount.length >= 7 ? 'clamp(22px,6.2vw,37px)' : undefined }}
-            >
-              {!byVolume && '₹'}
-              <input
-                aria-label={byVolume ? 'Litres' : 'Amount'}
-                inputMode="decimal"
-                placeholder="0"
-                onFocus={() => focus(true)}
-                onBlur={() => focus(false)}
-                value={
-                  !typing && amount && !amount.includes('.') ? Number(amount).toLocaleString('en-IN') : amount
-                }
-                onChange={(e) => enter(e.target.value.replaceAll(',', ''))}
-                style={{
-                  width:
-                    Math.max(1, amount.length) * 0.63 +
-                    (!typing && !amount.includes('.') && amount.length > 3 ? 0.46 : 0) +
-                    'em',
-                }}
-              />
-              {byVolume && ' L'}
-            </div>
-            {q
-              ? t('Maximum ', 'గరిష్ఠం ') + litres(Math.floor((max * 1000) / price))
-              : litres(ml) + ' · ' + money(price) + '/L'}
-          </div>
-          {!byVolume && (
-            <div className="presets">
-              {[500, 1000, 2000, 5000].map((n) => (
-                <button aria-pressed={value === n * 100} key={n} onClick={() => set('' + n)}>
-                  {money(n * 100)}
+            <div className="keys">
+              {'123456789.0x'.split('').map((v) => (
+                <button
+                  key={v}
+                  aria-label={v === 'x' ? t('Delete', 'తొలగించు') : v}
+                  onClick={() => enter(v === 'x' ? amount.slice(0, -1) : amount + v)}
+                >
+                  {v === 'x' ? <Delete /> : v}
                 </button>
               ))}
             </div>
-          )}
-          <div className="keys">
-            {'123456789.0x'.split('').map((v) => (
-              <button
-                key={v}
-                aria-label={v === 'x' ? t('Delete', 'తొలగించు') : v}
-                onClick={() => enter(v === 'x' ? amount.slice(0, -1) : amount + v)}
-              >
-                {v === 'x' ? <Delete /> : v}
-              </button>
-            ))}
-          </div>
-          {over && (
-            <div className="warning">
-              {t('Check the stock and approved limit.', 'నిల్వ, అనుమతి పరిమితి తనిఖీ చేయండి.')}
-            </div>
-          )}
-          <button
-            className="primary"
-            disabled={
-              busy ||
-              !value ||
-              !ml ||
-              !charge ||
-              over ||
-              registration === null ||
-              (requesting && !token) ||
-              (digital && !reference.trim())
-            }
-            onClick={submit}
-          >
-            {requesting ? (
-              <>
-                <Send />
-                {t('Request approval', 'అనుమతి కోరండి')}
-              </>
-            ) : (
-              <>
-                <ReceiptText />
-                {t('Create bill for ', 'బిల్లు చేయండి ')}
-                {money(charge)}
-              </>
+            {over && (
+              <div className="warning">
+                {t('Check the stock and approved limit.', 'నిల్వ, అనుమతి పరిమితి తనిఖీ చేయండి.')}
+              </div>
             )}
-          </button>
-        </section>
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                !value ||
+                !ml ||
+                !charge ||
+                over ||
+                registration === null ||
+                (requesting && !token) ||
+                (digital && !reference.trim())
+              }
+              onClick={submit}
+            >
+              {requesting ? (
+                <>
+                  <Send />
+                  {t('Request approval', 'అనుమతి కోరండి')}
+                </>
+              ) : (
+                <>
+                  <ReceiptText />
+                  {t('Create bill for ', 'బిల్లు చేయండి ')}
+                  {money(charge)}
+                </>
+              )}
+            </button>
+          </section>
+        )}
       </div>
     </>
   );
@@ -626,12 +696,19 @@ export function Requests({ compact = false }: { compact?: boolean }) {
           <RefreshCw />
         </button>
       </div>
+      {!compact && s.role === 'CUSTOMER' && (
+        <button className="primary" onClick={() => go('advance')}>
+          <ShieldCheck />
+          {t('Approve in advance', 'ముందే అనుమతించండి')}
+        </button>
+      )}
       {!rows.length && <Empty />}
       {rows.map((q) => (
         <button key={q.id} className="record" onClick={() => go('request', q.id)}>
           <div>
             <b>{q.vehicle}</b>
             <small>
+              {q.advance && t('Advance · ', 'ముందస్తు · ')}
               {q.driver || q.customer} · {formatDate(q.at, lang, s.timeZone)}
             </small>
           </div>
@@ -661,7 +738,7 @@ export function RequestDetail() {
   const status = seconds > 0 ? q.status : 'EXPIRED';
   const active = ['PENDING', 'APPROVED', 'DISPENSING'].includes(status);
   const customer = s.role === 'CUSTOMER',
-    canDecide = customer && q.status === 'PENDING' && active;
+    canDecide = customer && !q.advance && q.status === 'PENDING' && active;
   async function decide(approve: boolean) {
     if (!q || busy) return;
     const result = await run('decide', { id: q.id, approve });
@@ -670,7 +747,9 @@ export function RequestDetail() {
   const bill = s.bills.find((b) => b.requestId === q.id);
   return (
     <div className="narrow stack approval">
-      <PageTitle title={t('Fuel approval', 'ఇంధన అనుమతి')}>
+      <PageTitle
+        title={q.advance ? t('Advance approval', 'ముందస్తు అనుమతి') : t('Fuel approval', 'ఇంధన అనుమతి')}
+      >
         {Number.isFinite(seconds) && seconds > 0 && (
           <span className="pill alert">
             <Timer />
@@ -720,7 +799,45 @@ export function RequestDetail() {
         </>
       ) : (
         <>
-          {q.mine && staff && active && q.status === 'APPROVED' && (
+          {q.advance && status === 'APPROVED' && (
+            <>
+              <Help>
+                {t(
+                  'Show the assigned QR or use the one-time fuel code with the customer phone number before dispensing.',
+                  'ఇంధనం ఇచ్చే ముందు సరైన QR చూపండి లేదా ఖాతాదారు ఫోన్ నంబర్‌తో ఒక్కసారి వాడే కోడ్ నమోదు చేయండి.',
+                )}
+              </Help>
+              {customer && (
+                <button
+                  className="danger"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (
+                      confirm(
+                        t(
+                          'Cancel this advance approval and release the reserved credit?',
+                          'ముందస్తు అనుమతిని రద్దు చేసి రిజర్వు మొత్తాన్ని విడుదల చేయాలా?',
+                        ),
+                      ) &&
+                      (await run('cancel_advance', { id: q.id }))
+                    )
+                      go('home');
+                  }}
+                >
+                  {t('Cancel advance approval', 'ముందస్తు అనుమతి రద్దు చేయండి')}
+                </button>
+              )}
+              {staff && (
+                <button className="primary" onClick={() => go('scan')}>
+                  {t('Check QR or fuel code', 'QR లేదా కోడ్ తనిఖీ చేయండి')}
+                </button>
+              )}
+              {!staff && (!customer || !q.driverId) && (
+                <button onClick={() => go('qr')}>{t('Show my QR', 'నా QR చూపండి')}</button>
+              )}
+            </>
+          )}
+          {!q.advance && q.mine && staff && active && q.status === 'APPROVED' && (
             <button
               className="primary"
               disabled={busy}
@@ -731,13 +848,13 @@ export function RequestDetail() {
               {t('Start dispensing', 'ఇంధనం ఇవ్వడం ప్రారంభించండి')}
             </button>
           )}
-          {q.mine && q.status === 'DISPENSING' && (
+          {staff && q.mine && q.status === 'DISPENSING' && (
             <button className="primary" onClick={() => go('fill', q.id)}>
               {t('Enter fuel', 'ఇంధనం నమోదు')}
             </button>
           )}
           {bill && <button onClick={() => go('receipt', bill.id)}>{t('View receipt', 'రసీదు చూడండి')}</button>}
-          {admin && active && (
+          {admin && active && (!q.advance || status === 'DISPENSING') && (
             <button
               className="danger"
               disabled={busy}

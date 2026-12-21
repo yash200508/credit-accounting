@@ -192,7 +192,9 @@ String vehicleHint(bool te) => te
     : 'Enter a vehicle registration such as AP 16 AB 2486';
 
 void checkVehicle(String action, Json args) {
-  if (action != 'request' && action != 'sale') return;
+  if (!const {'request', 'sale', 'preapprove', 'redeem'}.contains(action)) {
+    return;
+  }
   final optional = action == 'sale' && args['method'] != 'CREDIT';
   final plate = vehicleNumber(args['vehicle'], optional: optional);
   if (plate == null) throw const FormatException('BUNK_VEHICLE_INVALID');
@@ -202,6 +204,21 @@ void checkVehicle(String action, Json args) {
     args['vehicle'] = plate;
   }
 }
+
+String? advanceCode(String text) {
+  final normalized = text.toUpperCase().replaceAll(RegExp(r'[ -]'), '');
+  return RegExp(r'^[0-9A-F]{16}$').hasMatch(normalized) ? normalized : null;
+}
+
+int limitForAvailable(Json account, int target) =>
+    target + (account['limit'] as int) - (account['available'] as int);
+
+bool validDriverLimits(Json fields) =>
+    ['transactionLimit', 'dailyLimit'].every((name) {
+      final v = fields[name];
+      return fields.containsKey(name) &&
+          (v == null || v is int && v >= 0 && v <= 100000000000);
+    });
 
 bool canManage(String role) => {'OWNER', 'MANAGER'}.contains(role);
 bool canBill(String role) => canManage(role) || role == 'ATTENDANT';
@@ -320,7 +337,7 @@ class BunkApi {
     final args = {...payload, 'stationId': _station};
     checkVehicle(action, args);
     final fingerprint = jsonEncode([action, args]);
-    if (action != 'lookup') {
+    if (action != 'lookup' && action != 'find_advance') {
       args['key'] = action == 'issue_qr'
           ? const Uuid().v4()
           : _keys.putIfAbsent(fingerprint, () => const Uuid().v4());

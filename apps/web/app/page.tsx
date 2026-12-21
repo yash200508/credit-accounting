@@ -25,6 +25,7 @@ import { approvalDeadline, expireRequests, type Role, type State, type Payload }
 import type { Demo } from './demo';
 import { Login, message } from './auth';
 import { Overview } from './overview';
+import { Preapprove } from './advances';
 import { Sale, Requests, RequestDetail, Receipt, Sales, MyQR } from './sale';
 import { Accounts, Account, BookForm, Payments } from './accounts';
 import { Stock, Shifts, Reports, Team, Settings, Expenses } from './ops';
@@ -33,6 +34,7 @@ const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === '1';
 const initial: Route = { view: 'home' };
 const pages = {
   home: Overview,
+  advance: Preapprove,
   sales: Sales,
   accounts: Accounts,
   account: Account,
@@ -332,7 +334,8 @@ export default function Station() {
       st = s.stationId;
     const payload: Payload = { ...p, stationId: st },
       fingerprint = JSON.stringify([who, a, payload]);
-    if (a !== 'lookup') {
+    const read = a === 'lookup' || a === 'find_advance';
+    if (!read) {
       if (a === 'issue_qr' || !keys.current.has(fingerprint))
         keys.current.set(fingerprint, crypto.randomUUID());
       payload.key = keys.current.get(fingerprint);
@@ -341,7 +344,7 @@ export default function Station() {
       const result = await call(a, payload);
       if (sessionVersion !== generation.current || st !== station.current) return null;
       keys.current.delete(fingerprint);
-      if (a !== 'lookup') {
+      if (!read) {
         toast(t('Saved', 'సేవ్ అయింది'));
         await refresh(true);
       }
@@ -351,7 +354,7 @@ export default function Station() {
       const reason = String((e as Error)?.message);
       const amount = a === 'repay' ? Number(p.principal) + Number(p.interest) : Number(p.amount);
       failure(e, amount);
-      if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE|OVERPAYMENT|EXCEEDS_DUE|NOTHING_DUE/.test(reason))
+      if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE|ADVANCE_UNAVAILABLE|BALANCE_CHANGED|OVERPAYMENT|EXCEEDS_DUE|NOTHING_DUE/.test(reason))
         await refresh(true);
       return null;
     } finally {
@@ -666,7 +669,7 @@ export default function Station() {
         </>
       )}
       <main
-        className={['sale', 'scan', 'request', 'fill', 'receipt'].includes(route.view) ? 'focused' : ''}
+        className={['sale', 'scan', 'request', 'fill', 'receipt', 'advance'].includes(route.view) ? 'focused' : ''}
         key={s.userId + s.stationId + JSON.stringify(route)}
       >
         {offline && (

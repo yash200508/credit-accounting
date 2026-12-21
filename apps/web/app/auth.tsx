@@ -397,6 +397,34 @@ export function Login({
 }
 export function message(err: unknown, t: T, payment?: number) {
   const reason = String((err as { message?: string })?.message);
+  if (/BUNK_ADVANCE_UNAVAILABLE/.test(reason))
+    return t(
+      'No usable approval found. Check the code or QR and confirm the approval is still active.',
+      'అనుమతి అందుబాటులో లేదు. కోడ్ లేదా QR, అనుమతి గడువు తనిఖీ చేయండి.',
+    );
+  if (/BUNK_VEHICLE_MISMATCH/.test(reason))
+    return t('Use the exact approved vehicle number.', 'అనుమతించిన వాహనం నంబర్‌నే నమోదు చేయండి.');
+  if (/BUNK_INVALID_MINUTES/.test(reason))
+    return t('Choose 15 to 1,440 minutes.', '15 నుంచి 1,440 నిమిషాల మధ్య ఎంచుకోండి.');
+  if (/BUNK_BALANCE_CHANGED/.test(reason))
+    return t(
+      'The balance changed. Check the new balance before saving again.',
+      'బకాయి మారింది. మళ్లీ సేవ్ చేసే ముందు కొత్త బకాయి తనిఖీ చేయండి.',
+    );
+  if (/BUNK_INVALID_ADJUSTMENT/.test(reason))
+    return t(
+      'Enter a different principal within the available limit and give a reason.',
+      'అందుబాటులో ఉన్న పరిమితిలో కొత్త అసలు మొత్తం, కారణం నమోదు చేయండి.',
+    );
+  if (/BUNK_INVALID_TERMS/.test(reason))
+    return t(
+      'Check the credit limit, interest and payment terms. Cover all principal and active approvals.',
+      'పరిమితి, వడ్డీ, గడువు తనిఖీ చేయండి. అసలు బకాయి, ప్రస్తుత అనుమతులకు పరిమితి సరిపోవాలి.',
+    );
+  if (/BUNK_INVALID_LIMIT/.test(reason))
+    return t('Enter a limit between ₹0 and ₹1,00,00,00,000.', '₹0 నుంచి ₹1,00,00,00,000 వరకు నమోదు చేయండి.');
+  if (/BUNK_DRIVER_UNAVAILABLE/.test(reason))
+    return t('Choose an active driver on this account.', 'ఈ ఖాతాలో క్రియాశీల డ్రైవర్‌ను ఎంచుకోండి.');
   if (/BUNK_ACCESS_BUSY/.test(reason))
     return t(
       'Finish open shifts and fuel fills for this person first.',

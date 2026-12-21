@@ -30,6 +30,19 @@ Codes work only within this demo session. Restarting the app clears them. Never 
 
 The demo uses separate illustrative station totals and a few recent bills. It is a training aid. It does not model every server constraint, authorization, interest calculation or identity operation.
 
+## Practice a customer-approved fill
+
+Use a fresh demo session. Only a customer can approve a credit purchase.
+
+1. As **Customer**, select **Approve a future fill**. Choose Arjun Rao, nozzle D2, `AP 16 AB 3333`, ₹500 and 60 minutes. Confirm and privately save the one-time code. The approved maximum is reserved immediately.
+2. As **Attendant**, choose **Scan QR for credit sale** and **Use sample driver**. Select the approved D2 fill. For a phone-free test, use **Use a one-time code** instead, with the sample customer's number `+12025550123` and the saved code. The station must be online in a connected build.
+3. Type the exact plate and confirm. Bill 5 L at ₹96/L. The resulting ₹480 bill releases ₹20 of unused credit. Reusing the code or approval must fail.
+4. For a second trial, let an unused approval expire or cancel it in **Fills**. Replacing a driver QR leaves advance approvals intact. Disabling the driver cancels their unused approvals.
+
+In **Accounts**, customers manage their own drivers. Managers and owners manage station customers' drivers. **Edit driver limits** takes a per-fill and daily cap. Leave a cap blank for no driver-specific limit or enter zero to block. Customer credit limits still apply.
+
+Owners can edit terms, set available credit by changing the limit, or adjust principal with a reason. An adjustment appears in the account history and does not change collections. Use **Collect** when receiving a payment.
+
 ## Connect to a prepared development station
 
 Supply a local file outside version control. The following values are client configuration only. Never put a service key, WhatsApp credential or Firebase private key in a client build.

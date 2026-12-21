@@ -9,6 +9,7 @@ import 'push.dart';
 import 'proof.dart';
 
 part 'actions.dart';
+part 'advance.dart';
 
 class Dashboard extends StatefulWidget {
   const Dashboard({
@@ -307,7 +308,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     try {
       final result = await widget.api.run(action, payload);
       if (!mounted) return null;
-      if (action != 'lookup') {
+      if (action != 'lookup' && action != 'find_advance') {
         if (action != 'issue_qr') toast(t('Saved', 'నమోదు అయింది'));
         await reload();
         if (!mounted || stale || previousRole != role) return null;
@@ -350,6 +351,44 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           : '';
       toast(switch (code) {
         'BUNK_VEHICLE_INVALID' => vehicleHint(te),
+        'BUNK_VEHICLE_MISMATCH' => t(
+          'Vehicle does not match this approval.',
+          'ఈ వాహనం అనుమతితో సరిపోలలేదు.',
+        ),
+        'BUNK_ADVANCE_UNAVAILABLE' => t(
+          'No active approval matches. Check the QR, account phone and one-time code.',
+          'అనుమతి లేదు. QR, ఖాతా ఫోన్, కోడ్ తనిఖీ చేయండి.',
+        ),
+        'BUNK_DRIVER_LIMIT' => t(
+          'This exceeds the driver’s per-fill or daily limit.',
+          'డ్రైవర్ ఒక్కసారి లేదా రోజువారీ పరిమితి మించిపోయింది.',
+        ),
+        'BUNK_DRIVER_UNAVAILABLE' => t(
+          'This driver is unavailable. Check driver access.',
+          'డ్రైవర్ అనుమతి తనిఖీ చేయండి.',
+        ),
+        'BUNK_INVALID_MINUTES' => t(
+          'Use 15–1,440 minutes.',
+          '15–1,440 నిమిషాలు ఎంచుకోండి.',
+        ),
+        'BUNK_INSUFFICIENT_CREDIT' => t(
+          'This exceeds available credit.',
+          'అందుబాటులో ఉన్న అరువు మించిపోయింది.',
+        ),
+        'BUNK_INVALID_ADJUSTMENT' ||
+        'BUNK_INVALID_LIMIT' ||
+        'BUNK_INVALID_TERMS' => t(
+          'Check the limit, outstanding principal and reserved credit.',
+          'పరిమితి, అసలు బాకీ, నిలిపిన అరువు తనిఖీ చేయండి.',
+        ),
+        'BUNK_BALANCE_CHANGED' => t(
+          'Balance changed. Review the latest account and try again.',
+          'బాకీ మారింది. ఖాతాను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+        ),
+        'BUNK_PRODUCT_UNAVAILABLE' => t(
+          'Use the approved nozzle for this fill.',
+          'ఈ అనుమతికి నిర్ణయించిన నాజిల్ వాడండి.',
+        ),
         'BUNK_ACCESS_BUSY' => t(
           'Finish the open shift or active fill before pausing access.',
           'ప్రవేశం నిలిపే ముందు తెరిచిన షిఫ్ట్ లేదా ఇంధనం నింపడం పూర్తి చేయండి.',
@@ -877,6 +916,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           icon: const Icon(Icons.qr_code_scanner),
           label: Text(t('Scan QR for credit sale', 'అరువుకు QR స్కాన్ చేయండి')),
         ),
+        TextButton.icon(
+          onPressed: findAdvance,
+          icon: const Icon(Icons.pin_outlined),
+          label: Text(
+            t('Use a one-time code', 'ఒక్కసారి వాడే కోడ్‌తో వెతకండి'),
+          ),
+        ),
       ] else ...[
         FilledButton.icon(
           onPressed: issue,
@@ -907,6 +953,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ),
         ),
       if (role == 'CUSTOMER' && account != null) ...[
+        FilledButton.icon(
+          onPressed: () => preapprove(account),
+          icon: const Icon(Icons.event_available_outlined),
+          label: Text(t('Approve a future fill', 'ముందుగా ఇంధనానికి అనుమతి')),
+        ),
         label(t('Account', 'ఖాతా')),
         statement(account),
       ],
@@ -1126,6 +1177,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final requests = items('requests');
     return [
       label(t('Fuel requests', 'ఇంధన అభ్యర్థనలు')),
+      if (role == 'CUSTOMER' && items('customers').isNotEmpty)
+        FilledButton.icon(
+          onPressed: () => preapprove(items('customers').first),
+          icon: const Icon(Icons.event_available_outlined),
+          label: Text(t('Approve a future fill', 'ముందుగా ఇంధనానికి అనుమతి')),
+        ),
       if (requests.isEmpty) Text(t('No requests', 'అభ్యర్థనలు లేవు')),
       for (final r in requests) fillCard(r),
     ];
@@ -1207,12 +1264,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       );
     }
     return card(
-      "${statusText(status)} · ${money(r['amount'])}",
+      "${r['advance'] == true ? t('Advance · ', 'ముందస్తు · ') : ''}${statusText(status)} · ${money(r['amount'])}",
       "${details(r)}\n${localTime(r['at'])}${status == 'PENDING' || status == 'APPROVED' ? '\n${t('Expires', 'గడువు')} ${localTime(r['expires'])}' : ''}",
       actions: [
         if (manager && ['APPROVED', 'DISPENSING', 'PENDING'].contains(status))
           action(t('Cancel fill', 'రద్దు'), () => cancelFill(r)),
-        if (mine && status == 'APPROVED')
+        if (role == 'CUSTOMER' && r['advance'] == true && status == 'APPROVED')
+          action(t('Cancel approval', 'అనుమతి రద్దు'), () => cancelAdvance(r)),
+        if (mine && status == 'APPROVED' && r['advance'] != true)
           action(
             t('Start fill', 'ఇంధనం ప్రారంభించు'),
             () => start(r),
@@ -1233,6 +1292,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         [
             ...items('bills'),
             ...items('entries'),
+            if (manager || role == 'CUSTOMER')
+              for (final row in items('adjustments'))
+                {
+                  ...row,
+                  'kind': 'ADJUSTMENT',
+                  'label': row['reason'],
+                  'amount': row['delta'],
+                },
           ].where((v) => account == null || v['customerId'] == account).toList()
           ..sort((a, b) => b['at'].compareTo(a['at']));
     return [
@@ -1240,7 +1307,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (all.isEmpty) Text(t('No recent activity', 'ఇటీవలి లావాదేవీలు లేవు')),
       for (final e in all.take(limit ?? all.length))
         card(
-          "${e['kind'] == null ? fuel(e) : statusText(e['kind'])} · ${money(e['amount'])}",
+          "${e['kind'] == 'ADJUSTMENT'
+              ? t('Principal adjustment', 'అసలు బాకీ సవరణ')
+              : e['kind'] == null
+              ? fuel(e)
+              : statusText(e['kind'])} · ${money(e['amount'])}",
           [
             if (e['reversed'] == true) t('REVERSED', 'రద్దయింది'),
             localTime(e['at']),
@@ -1288,9 +1359,29 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       "${t('Interest', 'వడ్డీ')} · ${money(c['interest'])}",
       "${t('Total due', 'మొత్తం బాకీ')} · ${money(c['principal'] + c['interest'])}",
       "${t('Available', 'అందుబాటులో')} · ${money(c['available'])}",
+      if (c['dueDays'] != null)
+        t(
+          "Due in ${c['dueDays']} days · ${c['graceDays']} grace days",
+          "గడువు ${c['dueDays']} రోజులు · మినహాయింపు ${c['graceDays']} రోజులు",
+        ),
+      if (c['rateBps'] is num)
+        t(
+          "Annual interest ${decimal((c['rateBps'] as num).round())}%",
+          "వార్షిక వడ్డీ ${decimal((c['rateBps'] as num).round())}%",
+        ),
     ].whereType<String>().join('\n'),
     actions: [
-      if (role == 'OWNER') action(t('Edit terms', 'నిబంధనలు'), () => terms(c)),
+      if (role == 'OWNER') ...[
+        action(t('Edit terms', 'నిబంధనలు'), () => terms(c)),
+        action(
+          t('Set available credit', 'అందుబాటులో అరువు మార్చు'),
+          () => setAvailable(c),
+        ),
+        action(
+          t('Adjust outstanding principal', 'అసలు బాకీ సవరించు'),
+          () => adjustPrincipal(c),
+        ),
+      ],
       action(
         t('History', 'చరిత్ర'),
         () => showSheet(c['name'], history(account: c['id'])),
@@ -1347,8 +1438,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       for (final d in items('drivers').where((d) => d['customerId'] == c['id']))
         card(
           d['name'],
-          c['name'],
+          "${c['name']}\n${driverCap(d)}",
           actions: [
+            action(
+              t('Edit driver limits', 'డ్రైవర్ పరిమితులు మార్చు'),
+              () => editDriverLimits(d),
+            ),
             action(
               d['active']
                   ? t('Disable driver', 'డ్రైవర్ అనుమతి రద్దు')

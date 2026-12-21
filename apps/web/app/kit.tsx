@@ -20,6 +20,7 @@ export type View =
   | 'sale'
   | 'scan'
   | 'fill'
+  | 'advance'
   | 'request'
   | 'requests'
   | 'receipt'

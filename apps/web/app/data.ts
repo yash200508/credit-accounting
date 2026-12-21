@@ -39,9 +39,13 @@ export type Driver = {
   name: string;
   customerId: string;
   active: boolean;
+  transactionLimit?: number | null;
+  dailyLimit?: number | null;
 };
 type Dated = { id: string; at: string };
 export type RequestRow = Dated & {
+  advance?: boolean;
+  driverId?: string | null;
   customerId: string;
   customer: string;
   driver: string | null;
@@ -139,6 +143,7 @@ export type Shift = Dated & {
   expectedMeter: number | null;
 };
 export type State = {
+  adjustments?: { id: string; customerId: string; at: string; delta: number; reason: string }[];
   accessMembers?: AccessMember[];
   team?: { id: string; name: string; role: 'OWNER' | 'MANAGER' | 'ATTENDANT' }[];
   timeZone?: string;

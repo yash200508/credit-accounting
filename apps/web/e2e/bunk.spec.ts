@@ -582,3 +582,123 @@ test('delivery increases stock, supplier payment reduces dues and expenses post 
   await expect(main).toContainText('₹1,72,345.67');
   await expect(main).toContainText('₹1,24,345.67');
 });
+
+async function approveAhead(page: Page, driver: boolean) {
+  await as(page, 'CUSTOMER');
+  await inside(page, 'Approve in advance').click();
+  if (driver) await page.getByLabel('Who will collect fuel?').selectOption({ label: 'Arjun Rao' });
+  await page.getByLabel('Fuel and nozzle').selectOption('D2');
+  await page.getByLabel('Vehicle number').fill('AP 16 XY 9080');
+  await page.getByLabel('Maximum amount (₹)').fill('500');
+  await page.getByLabel('Valid for (minutes)').fill('14');
+  await expect(inside(page, 'Approve one fill')).toBeDisabled();
+  await page.getByLabel('Valid for (minutes)').fill('90');
+  page.once('dialog', (d) => d.accept());
+  await inside(page, 'Approve one fill').click();
+  const code = (await page.locator('.fuel-code').innerText()).replaceAll(' ', '');
+  expect(code).toMatch(/^[A-F0-9]{16}$/);
+  await fits(page);
+  await inside(page, 'Done').click();
+  await expect(page.locator('main')).toContainText('₹32,700');
+  await expect(page.locator('.fuel-code')).toHaveCount(0);
+  return code;
+}
+
+async function openCreditSale(page: Page) {
+  await as(page, 'ATTENDANT');
+  await button(page, 'Sales').click();
+  await inside(page, 'New sale').click();
+  await page.getByLabel('Payment method').selectOption('CREDIT');
+}
+
+async function useApproval(page: Page) {
+  await expect(inside(page, 'Request approval')).toHaveCount(0);
+  await page.getByLabel('Confirm vehicle number').fill('AP 16 XY 9081');
+  const start = inside(page, 'Use approval and start dispensing');
+  await expect(start).toBeDisabled();
+  await page.getByLabel('Confirm vehicle number').fill('ap 16 xy 9080');
+  await fits(page);
+  await start.click();
+  await inside(page, '6').click();
+  await expect(inside(page, 'Create bill for ₹576')).toBeDisabled();
+  await inside(page, 'Delete').click();
+  await inside(page, '4').click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Create bill for ₹384').click();
+  await expect(page.locator('main')).toContainText('₹116');
+  await as(page, 'CUSTOMER');
+  await expect(page.locator('main')).toContainText('₹32,816');
+}
+
+test('advance approval matches the driver QR without another request', async ({ page }) => {
+  await approveAhead(page, true);
+  await openCreditSale(page);
+  await inside(page, 'Use demo driver QR').click();
+  await useApproval(page);
+});
+
+test('advance fuel code is single use and cannot be looked up by phone alone', async ({ page }) => {
+  const code = await approveAhead(page, false);
+  async function find() {
+    await openCreditSale(page);
+    await inside(page, 'No phone? Use code').click();
+    await page.getByLabel('Customer phone number').fill('+12025550100');
+    await expect(inside(page, 'Find approval')).toBeDisabled();
+    await page.getByLabel('One-time fuel code').fill(code);
+    await inside(page, 'Find approval').click();
+  }
+  await find();
+  await useApproval(page);
+  await find();
+  await expect(page.getByRole('alert').filter({ hasText: 'No usable approval found' })).toBeVisible();
+  await expect(inside(page, 'Use approval and start dispensing')).toHaveCount(0);
+});
+
+test('customer may cancel unused advance approval, returning reserved credit', async ({ page }) => {
+  await approveAhead(page, true);
+  await page
+    .locator('main')
+    .getByRole('button', { name: /AP 16 XY 9080/ })
+    .click();
+  page.once('dialog', (d) => d.accept());
+  await inside(page, 'Cancel advance approval').click();
+  await expect(page.locator('main')).toContainText('₹33,200');
+  await openCreditSale(page);
+  await inside(page, 'Use demo driver QR').click();
+  await expect(inside(page, 'Request approval')).toBeVisible();
+});
+
+test('editable available credit, driver caps and a documented principal adjustment', async ({ page }) => {
+  const main = page.locator('main');
+  await button(page, 'Accounts').click();
+  await main.getByRole('searchbox').fill('Kiran Logistics');
+  await main.getByRole('button', { name: /Kiran Logistics/ }).click();
+  await inside(page, 'Credit terms').click();
+  await page.getByLabel('Available credit (₹)').fill('21200');
+  await expect(page.getByLabel('Credit limit (₹)')).toHaveValue('38000.00');
+  await inside(page, 'Save').click();
+  await expect(main).toContainText('₹21,200');
+  await inside(page, 'Adjust outstanding principal').click();
+  await page.getByLabel('New principal (₹)').fill('16900');
+  await expect(inside(page, 'Review adjustment')).toBeDisabled();
+  await page.getByLabel('Reason (5–160 characters)').fill('Test balance correction');
+  page.once('dialog', (d) => d.accept());
+  await inside(page, 'Review adjustment').click();
+  await expect(main).toContainText('₹21,100');
+  await expect(main).toContainText('Test balance correction');
+  await as(page, 'CUSTOMER');
+  await expect(main).toContainText('Test balance correction');
+  await expect(inside(page, 'Adjust outstanding principal')).toHaveCount(0);
+  await inside(page, 'Edit limits').click();
+  await page.getByLabel('Per fill limit').fill('250.75');
+  await page.getByLabel('Daily limit').fill('');
+  await inside(page, 'Save').click();
+  await expect(main).toContainText('₹250.75');
+  await expect(main).toContainText('No cap');
+  await fits(page);
+  await inside(page, 'Approve in advance').click();
+  await page.getByLabel('Who will collect fuel?').selectOption({ label: 'Arjun Rao' });
+  await page.getByLabel('Vehicle number').fill('AP 16 XY 9080');
+  await page.getByLabel('Maximum amount (₹)').fill('251');
+  await expect(inside(page, 'Approve one fill')).toBeDisabled();
+});
