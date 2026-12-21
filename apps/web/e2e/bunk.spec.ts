@@ -4,7 +4,8 @@ import type { Role } from '../app/data';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const inside = (page: Page, name: string) => page.locator('main').getByRole('button', { name, exact: true });
 const menu = async (page: Page) => {
-  if (await button(page, 'Menu').isVisible()) await button(page, 'Menu').click();
+  const mobile = page.getByRole('button', { name: /^(Menu|మెనూ)$/ });
+  if (await mobile.isVisible()) await mobile.click();
   else await page.locator('header .avatar').click();
   await expect(page.locator('aside')).toBeVisible();
 };
@@ -26,6 +27,100 @@ test.beforeEach(async ({ page }) => {
   // Gate every user action on the demo role picker, including on small screens.
   await expect(page.locator('select.demo').first()).toBeAttached({ timeout: 65000 });
   await expect(page.getByRole('heading', { name: 'Lakshmi Fuels' })).toBeVisible();
+});
+
+test('the installable sample reopens offline with only static files cached', async ({ page, context }) => {
+  const manifest = await page.evaluate(async () => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel=manifest]')!;
+    const response = await fetch(link.href);
+    const data = await response.json();
+    const sizes = await Promise.all(data.icons.map(async (icon: { src: string }) => {
+      const image = new Image();
+      image.src = icon.src;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    }));
+    return { display: data.display, start: data.start_url, scope: data.scope, sizes };
+  });
+  expect(manifest).toEqual({ display: 'standalone', start: '/', scope: '/', sizes: [[192, 192], [512, 512]] });
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  const cacheContents = () => page.evaluate(async () => {
+    const names = await caches.keys();
+    const urls = (await Promise.all(names.map(async (name) => (await caches.open(name)).keys()))).flat();
+    return urls.map((req) => req.url).sort();
+  });
+  const initial = await cacheContents();
+  expect(initial).toContain(new URL('/', page.url()).href);
+  for (const src of initial) {
+    const url = new URL(src);
+    expect(url.origin).toBe(new URL(page.url()).origin);
+    expect(url.search).toBe('');
+    expect(url.pathname).toMatch(/^\/(?:|manifest\.webmanifest|[\w-]+\.(?:png|svg|woff2)|_next\/static\/.+\.(?:js|css|woff2))$/);
+  }
+  await as(page, 'CUSTOMER');
+  await page.locator('.alertRecord').first().click();
+  await inside(page, 'Approve ₹5,000').click();
+  await expect(page.locator('main')).toContainText('₹28,200');
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator('main')).toContainText('Offline demo');
+  await as(page, 'CUSTOMER');
+  await expect(page.locator('main')).toContainText('₹33,200');
+  expect(await cacheContents()).toEqual(initial);
+  await fits(page);
+});
+
+test('ZXing scans the issued driver QR through a simulated camera', async ({ page }) => {
+  await as(page, 'DRIVER');
+  await button(page, 'My QR').first().click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Issue new QR').click();
+  const svg = page.locator('main svg[viewBox][width="222"]');
+  await expect(svg).toBeVisible();
+  // Only simulate camera hardware. Both the displayed QR and the decoder are real.
+  await svg.evaluate(async (qr) => {
+    const copy = qr.cloneNode(true) as SVGSVGElement;
+    const pixels = copy.viewBox.baseVal.width * 10;
+    copy.setAttribute('width', String(pixels));
+    copy.setAttribute('height', String(pixels));
+    const image = new Image();
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+    await image.decode();
+    const video = document.createElement('canvas');
+    video.height = video.width = pixels + 100;
+    const ctx = video.getContext('2d')!;
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      value: async () => {
+        let frame = 0;
+        const draw = () => {
+          ctx.fillStyle = 'white';
+          ctx.fillRect(0, 0, video.width, video.height);
+          // Vary the angle and distance as a physical phone would.
+          ctx.save();
+          ctx.translate(video.width / 2, video.height / 2);
+          ctx.rotate(Math.sin(frame++ / 5) * 0.15);
+          const width = pixels - (frame % 8) * 10;
+          ctx.drawImage(image, -width / 2, -width / 2, width, width);
+          ctx.restore();
+        };
+        draw();
+        const stream = video.captureStream(10);
+        const timer = setInterval(() => {
+          if (!stream.active) clearInterval(timer);
+          else draw();
+        }, 100);
+        return stream;
+      },
+    });
+  });
+  await as(page, 'ATTENDANT');
+  await button(page, 'Sales').click();
+  await inside(page, 'New sale').click();
+  await page.getByLabel('Payment method').selectOption('CREDIT');
+  await inside(page, 'Scan QR with camera').click();
+  await expect(page.getByLabel('Vehicle number')).toBeVisible();
+  await expect(page.locator('main')).toContainText('Arjun Rao');
+  await expect(page.locator('main video')).toHaveCount(0);
 });
 
 test('owner totals, recent bills, stock and report download', async ({ page }) => {
@@ -69,6 +164,14 @@ test('Telugu and dark mode persist, system mode follows device, demo push stays 
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('main')).toContainText('నేటి అమ్మకాలు');
   await fits(page);
+  for (const role of ['MANAGER', 'ATTENDANT', 'CUSTOMER', 'DRIVER', 'OWNER'] as const) {
+    await as(page, role);
+    await expect(page.locator('header select.demo')).toHaveValue(role);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'te');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('main')).toContainText(/[\u0c00-\u0c7f]/);
+    await fits(page);
+  }
 });
 
 test('driver QR, attendant request, customer approval and actual credit charge', async ({ page }) => {

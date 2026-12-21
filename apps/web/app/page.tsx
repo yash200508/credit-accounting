@@ -127,7 +127,7 @@ export default function Station() {
       if (active) init(true);
     }
     void connect();
-    if (!demoMode && process.env.NODE_ENV === 'production' && 'serviceWorker' in navigator)
+    if (process.env.NODE_ENV === 'production' && location.protocol !== 'file:' && 'serviceWorker' in navigator)
       void navigator.serviceWorker.register('/sw.js').catch(() => {});
     return () => {
       active = false;
@@ -529,8 +529,12 @@ export default function Station() {
         className={['sale', 'scan', 'request', 'fill', 'receipt'].includes(route.view) ? 'focused' : ''}
         key={s.userId + s.stationId + JSON.stringify(route)}
       >
-        {offline && !demoMode && (
-          <p className="warning">{t('Offline. Reconnect before posting.', 'ఇంటర్నెట్ కనెక్షన్ అవసరం.')}</p>
+        {offline && (
+          <p className="warning">
+            {demoMode
+              ? t('Offline demo · Sample data resets on reload', 'ఆఫ్‌లైన్ డెమో · మళ్లీ తెరిస్తే నమూనా డేటా రీసెట్ అవుతుంది')
+              : t('Offline. Reconnect before posting.', 'ఇంటర్నెట్ కనెక్షన్ అవసరం.')}
+          </p>
         )}
         <Page />
       </main>

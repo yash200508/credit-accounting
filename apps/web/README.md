@@ -28,6 +28,12 @@ bun run standalone
 
 Use `bun run preview` to serve the last static export on [localhost](http://127.0.0.1:3180). Use `bun run demo` for hot reload. The single-file sample is for local training. It is separate from the Next.js export and cannot be used as a station deployment.
 
+### Install the training PWA
+
+Serve the contents of `out/` from `bun run build:demo` at the root of a dedicated HTTPS test origin. Open the site while online, then use the browser's Install app or Add to Home Screen option. Keep the exported files unchanged, including the HTML. Script injection, automatic HTML rewrites or sign-in redirects can prevent the offline worker from verifying the bundle. Serve `/sw.js` with revalidation enabled.
+
+Only the demo build caches its static training bundle. After the service worker finishes installing, the sample opens offline and resets its training data on reload. The browser tests verify the manifest and icons, exercise offline reopening, and scan a rendered driver QR through a simulated video stream. Check physical cameras and installation on target devices separately.
+
 ## Configured development station
 
 For a prepared development environment, apply the reviewed database setup, add station memberships and configure Auth. See [the station API](../../docs/app-api.md), [notification setup](../../docs/notifications.md) and [backup drills](../../docs/operations-pilot.md). The existing Phase 2E deployment workflow predates the station migrations. Leave it separate until promotion and rollback have been rehearsed.
@@ -40,6 +46,8 @@ The optional public Firebase client configuration uses `NEXT_PUBLIC_FIREBASE_CON
 
 ## Release checklist
 
-Run `bun run build` with demo mode set to 0. The static output is `apps/web/out` and includes the manifest, icons, Cloudflare headers and push worker. Check the build settings before every release. A build without backend configuration displays a signed-out configuration message. The manual GitHub Actions client job runs tests and a debug Android build without deploying. It has not been run on GitHub.
+Run `bun run build` with demo mode set to 0. The static output is `apps/web/out` and includes the manifest, icons, Cloudflare headers and push worker. Check the build settings before every release. A build without backend configuration displays a signed-out configuration message.
+
+GitHub Actions verifies client changes on pull requests, on pushes to main and on manual runs. Successful jobs save the sample-only PWA and Android debug APK for seven days and compile the unsigned iPhone demo. These jobs do not publish to a store or connect to hosted customer data. Use a separate origin for each of the demo and live apps.
 
 Validate live Auth, Storage, camera, notifications and both device platforms in a prepared development environment. Confirm customer history, interest, shift and inventory reconciliation against the full ledger. The UI loads recent records first. Statement exports reflect the displayed transactions and filters, not a full historical ledger migration. Load older records when needed. Rehearse encrypted restoration and capacity with representative data. Require independent security review and explicit go-live approval before production.

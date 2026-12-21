@@ -1,6 +1,18 @@
 name: Bunkwise client verification
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - '.github/workflows/bunkwise-clients.yml'
+  pull_request:
+    paths:
+      - 'apps/**'
+      - '.github/workflows/bunkwise-clients.yml'
+concurrency:
+  group: bunkwise-clients-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -23,17 +35,40 @@ jobs:
       - run: bun run build:demo
       - run: bun run playwright test
       - run: bun run standalone
+      - name: Save the sample-only PWA for HTTPS testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Bunkwise-PWA-demo
+          path: apps/web/out/
+          if-no-files-found: error
+          retention-days: 7
       - run: bun run build
         env:
           NEXT_PUBLIC_DEMO_MODE: "0"
   flutter:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: Flutter ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: Android
+            runner: ubuntu-latest
+          - target: iOS
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
     defaults:
       run:
         working-directory: apps/mobile
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        if: matrix.target == 'Android'
+        with:
+          distribution: temurin
+          java-version: '17'
       - name: Fetch the tested Flutter SDK
         run: |
           git clone --depth 1 --branch 3.50.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
@@ -41,5 +76,19 @@ jobs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter pub get --enforce-lockfile
       - run: dart analyze
+        if: matrix.target == 'Android'
       - run: flutter test
+        if: matrix.target == 'Android'
       - run: flutter build apk --debug --dart-define=BUNKWISE_DEMO=true
+        if: matrix.target == 'Android'
+      - name: Save the Android demo APK
+        if: matrix.target == 'Android'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Bunkwise-Android-demo
+          path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Compile the unsigned iPhone demo
+        if: matrix.target == 'iOS'
+        run: flutter build ios --no-codesign --dart-define=BUNKWISE_DEMO=true

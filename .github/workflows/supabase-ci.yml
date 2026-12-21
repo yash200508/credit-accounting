@@ -69,6 +69,25 @@ jobs:
           npx --yes supabase@${SUPABASE_CLI_VERSION} db lint --local
           --schema public,app_private --level warning --fail-on error
 
+      - name: Verify notification providers with mocks and the local worker role
+        working-directory: supabase/functions
+        env:
+          BUNK_TEST_PG_PORT: '54322'
+          BUNK_TEST_PG_PASSWORD: postgres
+        run: |
+          npx --yes deno@2.9.9 test --frozen tests/delivery_test.ts
+          npx --yes deno@2.9.9 run --frozen --allow-env --allow-net=127.0.0.1:54322 tests/worker.integration.ts
+
+      - name: Check local sign-in, role isolation and private expense photos
+        run: |
+          set -euo pipefail
+          if command -v magick >/dev/null; then
+            magick -size 16x16 xc:white "$RUNNER_TEMP/station-test.jpg"
+          else
+            convert -size 16x16 xc:white "$RUNNER_TEMP/station-test.jpg"
+          fi
+          npx --yes supabase@${SUPABASE_CLI_VERSION} status -o json | python scripts/verify_local_station.py
+
       - name: Capture local container logs after failure
         if: failure()
         shell: bash

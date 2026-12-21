@@ -363,14 +363,69 @@ extension _StationActions on _DashboardState {
     return product(result?['productId']);
   }
 
-  void scan({bool repay = false}) async {
-    final token = widget.api.demo
-        ? 'demo-driver'
-        : await Navigator.push<String>(
-            context,
-            MaterialPageRoute(builder: (_) => ScanScreen(te: te)),
+  Future<String?> scanToken() async {
+    if (widget.api.demo) {
+      final useCamera = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text(t('Demo QR', 'డెమో QR')),
+          children: [
+            ListTile(
+              leading: const Icon(Icons.person_outline),
+              title: Text(t('Use sample driver', 'నమూనా డ్రైవర్‌ను ఎంచుకోండి')),
+              onTap: () => Navigator.pop(ctx, false),
+            ),
+            ListTile(
+              leading: const Icon(Icons.qr_code_scanner),
+              title: Text(t('Scan demo QR', 'డెమో QR స్కాన్ చేయండి')),
+              subtitle: Text(
+                t(
+                  'Use a code from this demo session.',
+                  'ఈ డెమోలో జారీ చేసిన కోడ్‌ను వాడండి.',
+                ),
+              ),
+              onTap: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || useCamera == null) return null;
+      if (!useCamera) {
+        final sample = data['demoDriverToken'] as String?;
+        if (sample == null) {
+          toast(
+            t(
+              'Issue a new driver QR first.',
+              'ముందుగా డ్రైవర్ QR జారీ చేయండి.',
+            ),
           );
-    if (token == null) return;
+        }
+        return sample;
+      }
+    }
+    if (!mounted) return null;
+    final code = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => ScanScreen(te: te)),
+    );
+    if (!mounted || code == null) return null;
+    if (widget.api.demo &&
+        code != data['demoDriverToken'] &&
+        code != data['demoCustomerToken']) {
+      toast(
+        t(
+          'This demo QR is invalid or revoked.',
+          'ఈ డెమో QR చెల్లదు లేదా రద్దయింది.',
+        ),
+      );
+      return null;
+    }
+    return code;
+  }
+
+  void scan({bool repay = false}) async {
+    final token = await scanToken();
+    if (!mounted || token == null) return;
     final customer = await run('lookup', {'token': token});
     if (customer == null) return;
     if (repay) {

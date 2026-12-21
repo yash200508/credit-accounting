@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:uuid/uuid.dart';
 import 'bunk.dart';
 
 const demoNames = {
@@ -12,6 +13,19 @@ const demoNames = {
 
 /// Isolated training data. This adapter has no credentials or network client.
 class DemoStation {
+  final _codes = {'DRIVER': 'BUNKWISE-DEMO-${const Uuid().v4()}'};
+
+  void _revoke(String role) {
+    _codes.remove(role);
+    final driverId = role == 'DRIVER' ? 'arjun' : null;
+    for (final r in requests) {
+      if (r['driverId'] == driverId &&
+          ['PENDING', 'APPROVED'].contains(r['status'])) {
+        r['status'] = 'CANCELLED';
+      }
+    }
+  }
+
   final _attachments = <String, Uint8List>{};
   Future<Uint8List?> proof(String path, Uint8List? image) async {
     if (image != null) {
@@ -197,6 +211,10 @@ class DemoStation {
                 'name': staff,
                 'station': 'Lakshmi Fuels',
                 'stationId': 'demo',
+                if (canBill(role)) ...{
+                  'demoDriverToken': _codes['DRIVER'],
+                  'demoCustomerToken': _codes['CUSTOMER'],
+                },
                 'managerLimit': managerLimit,
                 'products': products,
                 'customers': admin
@@ -219,7 +237,10 @@ class DemoStation {
                   ],
                 'requests': [
                   for (final r in requests)
-                    if (admin || customer || driver || r['staff'] == staff)
+                    if (admin ||
+                        customer ||
+                        (driver && r['driverId'] == 'arjun') ||
+                        r['staff'] == staff)
                       {...r, 'mine': staff == r['staff']},
                 ],
                 'bills': bills
@@ -247,24 +268,35 @@ class DemoStation {
               }),
             )
             as Json;
-      case 'lookup':
-        return {...account, 'driver': 'Arjun Rao'};
       case 'issue_qr':
-        return {'token': 'BUNKWISE-DEMO-INVALID'};
       case 'revoke_qr':
-        for (final r in requests) {
-          if (['PENDING', 'APPROVED'].contains(r['status'])) {
-            r['status'] = 'CANCELLED';
-          }
+        if (!canPresent(role) || (driver && drivers.first['active'] != true)) {
+          throw StateError('Cannot issue a QR for this role');
         }
+        _revoke(role);
+        if (action == 'issue_qr') {
+          _codes[role] = 'BUNKWISE-DEMO-${const Uuid().v4()}';
+          return {'token': _codes[role]};
+        }
+      case 'lookup':
       case 'request':
+        final token = v['token'];
+        final fromDriver =
+            token == _codes['DRIVER'] && drivers.first['active'] == true;
+        if (!canBill(role) ||
+            token is! String ||
+            (!fromDriver && token != _codes['CUSTOMER'])) {
+          throw StateError('Invalid demo QR');
+        }
+        final name = fromDriver ? drivers.first['name'] : null;
+        if (action == 'lookup') return {...account, 'driver': name};
         requests.insert(0, {
           ...m,
           ...detail,
           'customerId': 'k',
           'customer': account['name'],
-          'driver': 'Arjun Rao',
-          'driverId': 'arjun',
+          'driver': name,
+          'driverId': fromDriver ? 'arjun' : null,
           'rate': p!['rate'],
           'status': 'PENDING',
           'expires': at(-5),
@@ -295,7 +327,7 @@ class DemoStation {
           detail.addAll({
             'customerId': 'k',
             'customer': account['name'],
-            'driverId': 'arjun',
+            'driverId': q['driverId'],
             'approvedAmount': q['amount'],
           });
         }
@@ -370,6 +402,7 @@ class DemoStation {
         accounts.firstWhere((c) => c['id'] == v['customerId']).addAll(detail);
       case 'toggle_driver':
         drivers.firstWhere((d) => d['id'] == v['id'])['active'] = v['active'];
+        if (v['id'] == 'arjun' && v['active'] == false) _revoke('DRIVER');
       default:
         throw UnsupportedError(action);
     }

@@ -10,6 +10,69 @@ import 'dart:typed_data';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('Demo QR codes are scoped, replaceable and revocable', () async {
+    final demo = DemoStation();
+    final driver = demo.session('DRIVER');
+    final customer = demo.session('CUSTOMER');
+    final staff = demo.session('ATTENDANT');
+    final accountCode = await customer('issue_qr', {});
+    final account = await staff('lookup', accountCode);
+    expect(account['name'], 'Kiran Logistics');
+    expect(account['driver'], isNull);
+    expect(demo.requests.first['status'], 'PENDING');
+    final driverCode = await driver('issue_qr', {});
+    expect(demo.requests.first['status'], 'CANCELLED');
+    expect((await staff('lookup', driverCode))['driver'], 'Arjun Rao');
+    await expectLater(driver('lookup', accountCode), throwsStateError);
+    await expectLater(staff('lookup', {}), throwsStateError);
+    await expectLater(
+      DemoStation().session('OWNER')('lookup', driverCode),
+      throwsStateError,
+    );
+    final replacement = await driver('issue_qr', {});
+    await expectLater(staff('lookup', driverCode), throwsStateError);
+    await expectLater(staff('request', driverCode), throwsStateError);
+    await staff('request', {
+      ...accountCode,
+      'productId': 'D2',
+      'amount': 100000,
+    });
+    expect(rows(await driver('state', {}), 'requests'), hasLength(1));
+    await driver('revoke_qr', {});
+    expect(demo.requests.first['status'], 'PENDING');
+    await expectLater(staff('lookup', replacement), throwsStateError);
+    await customer('revoke_qr', {});
+    expect(demo.requests.first['status'], 'CANCELLED');
+    await expectLater(staff('lookup', accountCode), throwsStateError);
+  });
+
+  testWidgets('Demo attendant can choose a sample without opening the camera', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'te': false});
+    await tester.pumpWidget(
+      Bunkwise(db: null, prefs: await SharedPreferences.getInstance()),
+    );
+    await tester.pumpAndSettle();
+    for (final label in [
+      'Attendant',
+      'Scan QR for credit sale',
+      'Use sample driver',
+    ]) {
+      final choice = find.text(label);
+      await tester.ensureVisible(choice);
+      await tester.pumpAndSettle();
+      if (label == 'Use sample driver') {
+        expect(find.text('Scan demo QR'), findsOneWidget);
+      }
+      await tester.tap(choice);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Vehicle registration'), findsOneWidget);
+    expect(find.text('AP 16 AB 2486'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test(
     'Proof is a bounded JPEG and cannot overwrite an existing entry',
     () async {

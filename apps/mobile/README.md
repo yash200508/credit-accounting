@@ -12,13 +12,21 @@ flutter test
 flutter run
 ```
 
-When both Supabase parameters are absent, the default is an isolated, in-memory demo. The role selector is only available without Supabase settings. Sample changes are lost on restart. The QR simulator substitutes sample driver data, and no OTP, push or WhatsApp service is contacted. Use sample values only.
+When both Supabase parameters are absent, the default is an isolated, in-memory demo. The role selector is only available without Supabase settings. Sample changes are lost on restart. No OTP, push or WhatsApp service is contacted. Use sample values only.
 
 1. Select Customer. Approve the pending ₹5,000 purchase within five minutes.
 2. Open the top-right menu, choose Switch role and select Attendant. Under Fills, start the fill and complete the bill. Choose Litres and enter 50 L at ₹96/L.
 3. Check the ₹4,800 receipt and ₹200 unused authorization. Switch back to Customer to view credit history. Driver history excludes account balances.
 4. In Manager, open Shifts to review an example cash discrepancy. Only Owner can clear it.
 5. Use the theme menu and translation icon to test both appearance settings and languages.
+
+## Check the QR scanner on a phone
+
+1. As Driver or Customer, select **Show my QR** and confirm. Save a screenshot of the demo code and display it on a second screen.
+2. In the same running app, switch to Attendant. Select **Scan QR for credit sale** and **Scan demo QR**. Allow camera access and point at the saved code. Confirm the account and vehicle before requesting a fill. **Use sample driver** works without camera access.
+3. Switch back to the issuing role, choose **Revoke QR** and confirm. Scan the old code again as Attendant. The app should reject it. Issue a new code to continue.
+
+Codes work only within this demo session. Restarting the app clears them. Never use live customer codes in this test.
 
 The demo uses separate illustrative station totals and a few recent bills. It is a training aid. It does not model every server constraint, authorization, interest calculation or identity operation.
 

@@ -4,7 +4,7 @@
   "scripts": {
     "dev": "next dev --webpack",
     "demo": "NEXT_PUBLIC_DEMO_MODE=1 next dev --webpack -H 127.0.0.1",
-    "build:demo": "NEXT_PUBLIC_DEMO_MODE=1 next build --webpack",
+    "build:demo": "NEXT_PUBLIC_DEMO_MODE=1 NEXT_PUBLIC_SUPABASE_URL= NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY= NEXT_PUBLIC_FIREBASE_CONFIG= NEXT_PUBLIC_FIREBASE_VAPID_KEY= next build --webpack && node standalone/demo-worker.mjs",
     "preview": "node preview.mjs",
     "standalone": "bun standalone/build.mjs",
     "e2e": "playwright test",
