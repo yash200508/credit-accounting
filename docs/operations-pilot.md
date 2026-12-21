@@ -75,6 +75,8 @@ Explicit extraction writes sensitive plaintext to numbered files mapped by manif
 
 ## Legacy history dry run
 
+To rehearse without opening any user database, run `python -m unittest discover -s scripts/ops -p test_legacy.py -v`. This creates temporary SQLite fixtures and disposable encryption keys. It matches three customer IDs to independently calculated balances, tests same-day ordering and voids, restores the encrypted copy and repeats the comparison. It also checks duplicate IDs, normalized phone collisions, missing or mismatched target rows, changed files, damaged archives and invalid dates or amounts. No customer accounts are created or linked.
+
 Use a closed, frozen synthetic copy of credit.db. Never point at an active desktop database. The tool refuses a WAL or active journal and uses SQLite read-only access. Configure the same public recipient and authentication key as above.
 
 ```text
@@ -82,4 +84,4 @@ python scripts/ops/legacy.py FROZEN_COPY --until-exclusive 2027-01-01 --destinat
 python scripts/ops/legacy.py FROZEN_COPY --until-exclusive 2027-01-01 --destination ROOT --target STATEMENTS_JSON
 ```
 
-The encrypted evidence contains the exact SQLite file, including voided transactions, contacts and history, plus a private per-customer reconciliation report. The expected target JSON is an array of objects with integer legacyId, principalPaise, interestPaise, totalDuePaise, posted, void, debitsPaise and creditsPaise. Use an independently generated destination report. The calculation reproduces the desktop full-history statement's date segment rounding through the last day before the cutover. This is a comparison baseline only. Resolve differences from daily accrual, prior interest collection and grace policies with the owner. Exit 2 flags exceptions. Never post or import based on this report alone.
+The encrypted evidence contains the exact SQLite file, including voided transactions, contacts and history, plus a private per-customer reconciliation report. The expected target JSON is an array of objects with integer legacyId, principalPaise, interestPaise, totalDuePaise, posted, void, debitsPaise and creditsPaise. Use an independently generated destination report. The calculation reproduces the desktop full-history statement's date segment rounding through the last day before the cutover. This is a comparison baseline only. Resolve differences from daily accrual, prior interest collection and grace policies with the owner. Exit 1 indicates a failed analysis, including ambiguous source IDs or multiple rates. Exit 2 flags reconciliation exceptions. Exit 0 confirms a comparison only when the summary also contains `"compared": true`. Never post or import based on this report alone.

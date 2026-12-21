@@ -2247,6 +2247,48 @@ select ok(
   'repayment audit JSON excludes PII, source text, fingerprint, and secrets'
 );
 
+-- The cash split above left INR 700 principal and INR 300 interest.
+-- Exercise the station API's separate digital posting path against the same obligations.
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '10000000-0000-0000-0000-000000000001', true);
+do $$
+declare
+  payment jsonb := jsonb_build_object(
+    'stationId','a1000000-0000-0000-0000-000000000001',
+    'customerId','e3000000-0000-0000-0000-000000000003',
+    'key',gen_random_uuid(),'method','UPI','reference','SPLIT9876',
+    'principal',12500,'interest',2500);
+  receipt jsonb;
+begin
+  -- The total would fit, but one component exceeds the debt. Retrying with
+  -- the same reference must work because the first command fully rolls back.
+  begin
+    perform public.bunk('repay', payment || '{"interest":30001}'::jsonb);
+    raise exception 'Excess interest accepted';
+  exception when raise_exception then
+    if sqlerrm <> 'BUNK_OVERPAYMENT' then raise; end if;
+  end;
+  receipt := public.bunk('repay', payment);
+  if receipt->>'id' is null or public.bunk('repay',payment) is distinct from receipt then
+    raise exception 'Digital split replay did not return the original receipt';
+  end if;
+end;
+$$;
+reset role;
+set constraints all immediate;
+select ok(
+  (select outstanding_principal_paise=57500 and outstanding_interest_paise=27500
+      and total_due_paise=85000 and available_credit_paise=142500
+   from app_private.calculate_credit_account_obligations('e3000000-0000-0000-0000-000000000003')),
+  'A retried digital split reduces each obligation once and restores only principal credit'
+);
+select ok(
+  (select count(*)=3 and sum(l.amount_paise) filter (where l.direction='CREDIT')=15000
+     and sum(l.amount_paise) filter (where l.direction='DEBIT' and l.account_code='DIGITAL_CLEARING')=15000
+   from app_private.bunk_entries e join public.ledger_entries l on l.transaction_id=e.transaction_id
+   where e.reference='SPLIT9876' and e.kind='REPAYMENT'),
+  'One digital split creates a balanced clearing debit and two credits after a rejected overpayment'
+);
 select * from finish();
 
 rollback;

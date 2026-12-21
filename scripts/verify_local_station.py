@@ -5,6 +5,7 @@ Uses synthetic users with random, ephemeral passwords. The stack is removed by C
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def psql(statement):
     )
 
 
-def api(path, key, token=None, payload=None, expected=(200,), verb=None):
+def api(path, key, token=None, payload=None, expected=(200,), verb=None, expected_error=None):
     # No proxies, redirects, external hosts, credentials in logs or request tracing.
     conn = HTTPConnection("127.0.0.1", 54321, timeout=15)
     headers = {"apikey": key}
@@ -45,11 +46,126 @@ def api(path, key, token=None, payload=None, expected=(200,), verb=None):
         data = response.read()
         if response.status not in expected:
             raise RuntimeError(f"Unexpected HTTP {response.status} from {path}")
+        if expected_error:
+            error = json.loads(data)
+            if error.get("code") != "P0001" or error.get("message") != expected_error:
+                raise RuntimeError(f"Expected application error {expected_error} from {path}")
         if response.status >= 400:
             return None
         return json.loads(data) if "json" in response.getheader("Content-Type", "") else data
     finally:
         conn.close()
+
+
+def verify_station_day(key, tokens):
+    """Only the five unprivileged, disposable Auth sessions may run these commands."""
+    def rpc(role, action, *, error=None, **fields):
+        payload = {"stationId": STATION, "key": str(uuid.uuid4()), **fields}
+        return api("/rest/v1/rpc/bunk", key, tokens[role], {"action": action, "payload": payload},
+                   expected=(400,) if error else (200,), expected_error=error)
+
+    def check(condition, reason):
+        if not condition:
+            raise RuntimeError(reason)
+
+    def retry(action, **fields):
+        # Two independent HTTP connections racing with the same command key.
+        command = dict(fields, key=str(uuid.uuid4()))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(rpc, "ATTENDANT", action, **command) for _ in range(2)]
+            first, second = (attempt.result() for attempt in attempts)
+        check(first.get("id") and first == second, f"{action} replay returned a different result")
+        rpc("ATTENDANT", action, error="BUNK_KEY_CONFLICT", **dict(command, label="changed"))
+
+    foreign_station = "b1000000-0000-0000-0000-000000000001"
+    for role in tokens:
+        rpc(role, "state", stationId=foreign_station, error="BUNK_NO_ACCESS")
+    rpc("ATTENDANT", "entry", kind="PURCHASE", error="BUNK_FORBIDDEN")
+    rpc("CUSTOMER", "repay", principal=100, method="CASH", error="BUNK_FORBIDDEN")
+    account, = rpc("CUSTOMER", "state")["customers"]
+    customer = account["id"]
+    check(account["principal"] == account["interest"] == 0, "Expected a clean customer fixture")
+    product = rpc("OWNER", "product", name="Test petrol", nozzle="P1", rate=10600,
+                  stock=3400000, capacity=5000000)["id"]
+
+    def stock(state):
+        return next(p["stock"] for p in state["products"] if p["id"] == product)
+
+    supplier = "Sample depot"
+    rpc("MANAGER", "entry", kind="PURCHASE", label=supplier, amount=900000,
+        productId=product, volume=100000)
+    state = rpc("OWNER", "state")
+    check(stock(state) == 3500000 and state["suppliers"] == [{"name": supplier, "due": 900000}],
+          "100 L delivery or supplier balance mismatch")
+    rpc("MANAGER", "entry", kind="SUPPLIER_PAYMENT", label=supplier, amount=100000)
+    rpc("MANAGER", "entry", kind="SUPPLIER_PAYMENT", label=supplier, amount=800001,
+        error="BUNK_SUPPLIER_OVERPAYMENT")
+    check(rpc("OWNER", "state")["suppliers"][0]["due"] == 800000, "Supplier payment mismatch")
+    token = rpc("DRIVER", "issue_qr")["token"]
+    shift = rpc("ATTENDANT", "open_shift", nozzle="P1", opening=0, float=0)["id"]
+    sale = {"nozzle": "P1", "productId": product}
+    retry("sale", **sale, amount=50000, volume=4717, method="CASH")
+    check(stock(rpc("MANAGER", "state")) == 3495283, "Cash sale should deduct 4.717 L once")
+    rpc("ATTENDANT", "request", productId=product, amount=500000, token=token, vehicle="X",
+        error="BUNK_VEHICLE_INVALID")
+
+    def fill(limit, amount, volume):
+        vehicle = "AP 16 AB 2486"
+        request = rpc("ATTENDANT", "request", token=token, productId=product,
+                      amount=limit, vehicle=vehicle)["id"]
+        rpc("DRIVER", "decide", id=request, approve=True, error="BUNK_FORBIDDEN")
+        rpc("CUSTOMER", "decide", id=request, approve=True)
+        rpc("ATTENDANT", "start_fill", id=request)
+        fields = dict(sale, method="CREDIT", requestId=request, vehicle=vehicle)
+        if limit == 50000:
+            rpc("ATTENDANT", "sale", **fields, amount=95400, volume=9000, error="BUNK_APPROVAL_REQUIRED")
+        retry("sale", **fields, amount=amount, volume=volume)
+        rpc("ATTENDANT", "start_fill", id=request, error="BUNK_REQUEST_UNAVAILABLE")
+        rpc("ATTENDANT", "sale", **fields, amount=amount, volume=volume, error="BUNK_APPROVAL_REQUIRED")
+        driver = rpc("DRIVER", "state")
+        check(any(q["id"] == request and q["status"] == "COMPLETED" for q in driver["requests"])
+              and not driver["customers"] and "daily" not in driver and "suppliers" not in driver
+              and all(b["method"] == "CREDIT" for b in driver["bills"]), "Driver status or scope mismatch")
+
+    def reconcile(due, collections, ml, sales):
+        balance, = rpc("CUSTOMER", "state")["customers"]
+        state = rpc("OWNER", "state")
+        day = state["daily"][-1]
+        check(balance["principal"] == due and balance["available"] == account["available"] - due
+              and day["collections"] == collections and day["sales"] == sales
+              and stock(state) == 3500000 - ml and day["volume"] == ml,
+              "Outstanding, credit availability, stock, sales or collections mismatch")
+
+    fill(50000, 42400, 4000)
+    reconcile(42400, 0, 8717, 92400)
+    # Give the empty test account sufficient principal to exercise a partial INR 1,000 payment.
+    fill(106000, 106000, 10000)
+    rpc("ATTENDANT", "lookup", token=token)
+    retry("repay", customerId=customer, method="CASH", principal=100000, interest=0)
+    reconcile(48400, 100000, 18717, 198400)
+    rpc("ATTENDANT", "lookup", token=token)
+    rpc("ATTENDANT", "repay", customerId=customer, method="CASH", principal=48401,
+        error="RPP_PRINCIPAL_EXCEEDS_DUE")
+    rpc("ATTENDANT", "repay", customerId=customer, method="UPI", principal=48401,
+        reference="TEST1234", error="BUNK_OVERPAYMENT")
+    reconcile(48400, 100000, 18717, 198400)
+    # Rejection must preserve both the QR match and the reference for correction.
+    retry("repay", customerId=customer, method="UPI", principal=48400, reference="TEST1234")
+    reconcile(0, 148400, 18717, 198400)
+    rpc("ATTENDANT", "close_shift", id=shift, closing=18717, cash=150000)
+    rpc("MANAGER", "verify_shift", id=shift)
+    print("Verified delivery, cash and credit fills, concurrent retries, overpayments and correction")
+
+    shift = rpc("ATTENDANT", "open_shift", nozzle="P1", opening=18717, float=0)["id"]
+    rpc("ATTENDANT", "sale", **sale, method="CASH", amount=106000, volume=10000)
+    rpc("ATTENDANT", "close_shift", id=shift, closing=29717, cash=96000)
+    rpc("MANAGER", "verify_shift", id=shift, error="BUNK_SHIFT_UNAVAILABLE_OR_OWNER_REQUIRED")
+    rpc("OWNER", "verify_shift", id=shift)
+    review = next(s for s in rpc("MANAGER", "state")["shifts"] if s["id"] == shift)
+    check(review["status"] == "CLOSED" and review["closing"] - review["expectedMeter"] == 1000
+          and review["cash"] - review["expectedCash"] == -10000, "Shift variance was lost")
+    reconcile(0, 148400, 28717, 304400)
+    print("Verified exact reconciliation, owner-only discrepancy review and five-role isolation")
 
 
 def main():
@@ -114,6 +230,7 @@ def main():
         if allowed and result != image:
             raise RuntimeError(f"Image download mismatch for {role}")
     print("Verified private expense upload, duplicate protection and all five read scopes")
+    verify_station_day(key, tokens)
 
 
 if __name__ == "__main__":

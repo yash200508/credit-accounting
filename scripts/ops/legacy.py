@@ -20,13 +20,20 @@ def source_hash(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def frozen_copy(source):
+    path = Path(source).resolve(strict=True)
+    require(path.is_file() and not any(Path(str(path) + suffix).exists()
+                                     for suffix in ("-wal", "-journal")), "Use a quiescent backup")
+    return path
+
+
 def normalized(phone):
     digits = re.sub(r"[ ()-]", "", str(phone))
-    if re.fullmatch(r"\d{10}", digits):
+    if re.fullmatch(r"[0-9]{10}", digits):
         return "+91" + digits
-    if re.fullmatch(r"91\d{10}", digits):
+    if re.fullmatch(r"91[0-9]{10}", digits):
         return "+" + digits
-    return digits if re.fullmatch(r"\+[1-9]\d{7,14}", digits) else None
+    return digits if re.fullmatch(r"\+[1-9][0-9]{7,14}", digits) else None
 
 
 def statement(txns, until, annual, issues):
@@ -78,9 +85,11 @@ def statement(txns, until, annual, issues):
 
 
 def reconcile(reports, target, issues):
+    require(isinstance(target, list), "Expected statement array")
     expected = {item["legacyId"]: item for item in reports}
     seen = set()
     for item in target:
+        require(isinstance(item, dict) and "legacyId" in item, "Missing target legacyId")
         key = item["legacyId"]
         if type(key) is not int or key not in expected or key in seen:
             issues.append(["unknown_or_duplicate_target", key])
@@ -94,9 +103,7 @@ def reconcile(reports, target, issues):
 
 
 def analyse(source, until, target=None):
-    path = Path(source).resolve(strict=True)
-    require(path.is_file() and not any(Path(str(path) + suffix).exists()
-                                     for suffix in ("-wal", "-journal")), "Use a quiescent backup")
+    path = frozen_copy(source)
     digest = source_hash(path)
     report = dict(sha256=digest, untilExclusive=until.isoformat(), compared=target is not None,
                   rows={}, statements=[], issues=[])
@@ -112,8 +119,16 @@ def analyse(source, until, target=None):
                       "reminders", "backups"):
             if db.execute("select 1 from sqlite_schema where type='table' and name=?", (table,)).fetchone():
                 report["rows"][table] = db.execute(f"select count(*) from {table}").fetchone()[0]
-        setting = db.execute("select setting_value from app_settings where setting_key='interest_annual_rate'").fetchone()
-        require(setting, "Missing annual rate")
+        require({"customers", "transactions", "app_settings"} <= report["rows"].keys(), "Missing legacy tables")
+        # Refuse ambiguous mappings even when a malformed export omitted the desktop primary keys.
+        for table, field in (("customers", "customer_id"), ("transactions", "txn_id")):
+            invalid = db.execute(f"select 1 from {table} where typeof({field}) <> 'integer' or {field} <= 0 limit 1")
+            require(invalid.fetchone() is None, "Invalid legacy identifier")
+            duplicate = db.execute(f"select 1 from {table} group by {field} having count(*) > 1 limit 1")
+            require(duplicate.fetchone() is None, "Duplicate legacy identifier")
+        settings = db.execute("select setting_value from app_settings where setting_key='interest_annual_rate' limit 2")
+        setting = settings.fetchone()
+        require(setting and setting[0] is not None and settings.fetchone() is None, "Expected one annual rate")
         annual = float(setting[0])
         require(math.isfinite(annual) and annual >= 0, "Invalid annual rate")
         report["annualRate"] = setting[0]
@@ -123,7 +138,7 @@ def analyse(source, until, target=None):
         seen = {}
         for key, name, phone in db.execute("select customer_id,name,phone from customers order by customer_id"):
             mapped = normalized(phone)
-            if not name or not name.strip() or not mapped:
+            if not isinstance(name, str) or not name.strip() or not mapped:
                 issues.append(["invalid_profile", key])
             elif mapped in seen:
                 issues.append(["duplicate_phone", seen[mapped], key])
@@ -134,13 +149,14 @@ def analyse(source, until, target=None):
             report["statements"].append(dict(legacyId=key, **statement(txns, until, annual, issues)))
     if target is not None:
         reconcile(report["statements"], target, issues)
-    require(source_hash(path) == digest, "Source changed during analysis")
+    require(source_hash(frozen_copy(path)) == digest, "Source changed during analysis")
     return report
 
 
 def export(source, destination, report):
+    path = frozen_copy(source)
     archive = Bundle(destination, "legacy")
-    with Path(source).open("rb") as db:
+    with path.open("rb") as db:
         checksum = hashlib.sha256()
 
         def chunks():
@@ -150,6 +166,7 @@ def export(source, destination, report):
 
         archive.add(chunks(), kind="sqlite")
         require(checksum.hexdigest() == report["sha256"], "Source changed during export")
+    frozen_copy(path)
     archive.add([json.dumps(report).encode()], kind="reconciliation")
     return archive.finish()
 
