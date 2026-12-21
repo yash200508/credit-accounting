@@ -3,6 +3,36 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { Brand, type T } from './kit';
 import { money } from './data';
 import { Languages, Moon, Sun } from 'lucide-react';
+
+// Match [auth] in supabase/config.toml. Only new passwords use this policy.
+export const minimumPasswordLength = 12;
+export function validNewPassword(password: string) {
+  return (
+    Array.from(password).length >= minimumPasswordLength &&
+    /[a-z]/.test(password) &&
+    /[A-Z]/.test(password) &&
+    /[0-9]/.test(password) &&
+    /[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(password) // ASCII punctuation, excluding spaces.
+  );
+}
+
+export function passwordRejection(code: string, t: T) {
+  if (code === 'weak_password')
+    return t(
+      'That password is too weak. Choose a stronger, unique password.',
+      'ఈ పాస్‌వర్డ్ బలహీనంగా ఉంది. మరింత బలమైన, ప్రత్యేకమైన పాస్‌వర్డ్ ఎంచుకోండి.',
+    );
+  if (code === 'same_password')
+    return t(
+      'Choose a password different from your current one.',
+      'ప్రస్తుత పాస్‌వర్డ్‌కు భిన్నమైన పాస్‌వర్డ్ ఎంచుకోండి.',
+    );
+  return t(
+    'Could not continue. Check your details and connection, then try again.',
+    'వివరాలు, కనెక్షన్ తనిఖీ చేసి మళ్ళీ ప్రయత్నించండి.',
+  );
+}
+
 export function Login({
   client,
   t,
@@ -22,11 +52,12 @@ export function Login({
   const [phone, change] = useState(''),
     [password, pw] = useState(''),
     [code, otp] = useState(''),
-    [msg, show] = useState(''),
+    [errorCode, show] = useState(''),
     [busy, lock] = useState(false);
+  const invalidNewPassword = step === 'reset' && !validNewPassword(password);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!client || busy) return;
+    if (!client || busy || invalidNewPassword) return;
     lock(true);
     show('');
     const digits = phone.replace(/[ ()-]/g, ''),
@@ -56,13 +87,10 @@ export function Login({
         if (error) throw error;
         ready();
       }
-    } catch {
-      show(
-        t(
-          'Could not continue. Check your details and connection, then try again.',
-          'వివరాలు, కనెక్షన్ తనిఖీ చేసి మళ్ళీ ప్రయత్నించండి.',
-        ),
-      );
+    } catch (error) {
+      const auth = error as { code?: string; name?: string };
+      const rejection = auth?.name === 'AuthWeakPasswordError' ? 'weak_password' : auth?.code;
+      show(step === 'reset' && rejection ? rejection : 'unknown');
     } finally {
       lock(false);
     }
@@ -113,11 +141,24 @@ export function Login({
                   required
                   type="password"
                   autoComplete={step === 'sign' ? 'current-password' : 'new-password'}
-                  minLength={step === 'reset' ? 8 : 1}
+                  minLength={step === 'reset' ? minimumPasswordLength : 1}
+                  aria-describedby={step === 'reset' ? 'new-password-rules' : undefined}
+                  aria-invalid={!!password && invalidNewPassword}
                   value={password}
-                  onChange={(e) => pw(e.target.value)}
+                  onChange={(e) => {
+                    pw(e.target.value);
+                    show('');
+                  }}
                 />
               </label>
+            )}
+            {step === 'reset' && (
+              <p id="new-password-rules" className={password && invalidNewPassword ? 'danger' : ''}>
+                {t(
+                  'Use at least 12 characters with uppercase and lowercase English letters, a number and a symbol such as ! or @.',
+                  'కనీసం 12 అక్షరాలు వాడండి. పెద్ద, చిన్న ఆంగ్ల అక్షరాలు, ఒక అంకె, ! లేదా @ వంటి గుర్తు ఉండాలి.',
+                )}
+              </p>
             )}
             {step === 'otp' && (
               <label>
@@ -139,7 +180,7 @@ export function Login({
                 )}
               </p>
             )}
-            <button className="primary" disabled={busy}>
+            <button className="primary" disabled={busy || invalidNewPassword}>
               {step === 'sign'
                 ? t('Sign in', 'లాగిన్')
                 : step === 'verify'
@@ -161,9 +202,9 @@ export function Login({
                   : t('Back to sign in', 'లాగిన్‌కు వెళ్ళండి')}
               </button>
             )}
-            {msg && (
+            {errorCode && (
               <p className="danger" role="alert">
-                {msg}
+                {passwordRejection(errorCode, t)}
               </p>
             )}
           </>

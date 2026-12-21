@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { decimal, expireRequests, litres, money, scaled, vehicleNumber } from '../app/data';
 import { Demo } from '../app/demo';
-import { message } from '../app/auth';
+import { message, passwordRejection, validNewPassword } from '../app/auth';
 import { tr } from '../app/kit';
 
 const time = Date.parse('2026-12-18T17:45:00+05:30');
@@ -18,6 +18,23 @@ const credit = {
   method: 'CREDIT',
 };
 const initial = { id: 'demo-request' };
+
+test('first access and recovery require 12 characters and all four character groups', () => {
+  expect(validNewPassword('SampleOnly1!')).toBe(true);
+  expect(validNewPassword('SampleOnly1_')).toBe(true);
+  for (const invalid of [
+    'SampleOne1!', // Eleven characters.
+    'sampleonly1!',
+    'SAMPLEONLY1!',
+    'SampleOnlya!',
+    'SampleOnly11',
+    'SampleOnly1 ',
+  ]) expect(validNewPassword(invalid)).toBe(false);
+  expect(passwordRejection('weak_password', tr('en'))).toContain('too weak');
+  expect(passwordRejection('weak_password', tr('te'))).toContain('బలహీనంగా');
+  expect(passwordRejection('same_password', tr('en'))).toContain('different');
+  expect(passwordRejection('same_password', tr('te'))).toContain('భిన్నమైన');
+});
 
 describe('integer money and volume', () => {
   test('uses Indian digit groups, retaining every paise', () => {

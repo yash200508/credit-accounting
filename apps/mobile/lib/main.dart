@@ -315,8 +315,22 @@ class SetPassword extends StatefulWidget {
 
 class _SetPasswordState extends State<SetPassword> {
   final password = TextEditingController();
-  bool busy = false, failed = false;
+  bool busy = false;
+  String? error;
   String t(String en, String te) => widget.te ? te : en;
+  String get requirements => t(
+    'Use at least 12 characters with a lowercase letter (a–z), an uppercase letter (A–Z), a number (0–9) and a symbol such as ! or @.',
+    'కనీసం 12 అక్షరాలు ఉండాలి. ఒక చిన్న ఆంగ్ల అక్షరం (a–z), ఒక పెద్ద ఆంగ్ల అక్షరం (A–Z), ఒక అంకె (0–9), ఒక ప్రత్యేక గుర్తు (! లేదా @ వంటివి) తప్పనిసరి.',
+  );
+
+  // Match the station's Supabase policy only when setting a new password.
+  bool valid(String value) =>
+      value.runes.length >= 12 &&
+      RegExp(r'[a-z]').hasMatch(value) &&
+      RegExp(r'[A-Z]').hasMatch(value) &&
+      RegExp(r'[0-9]').hasMatch(value) &&
+      RegExp(r'[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]').hasMatch(value);
+
   @override
   void dispose() {
     password.dispose();
@@ -325,19 +339,50 @@ class _SetPasswordState extends State<SetPassword> {
 
   Future<void> submit({bool cancel = false}) async {
     if (busy) return;
-    setState(() => busy = true);
+    if (!cancel && !valid(password.text)) {
+      setState(
+        () => error = t(
+          'Your password doesn’t meet all the requirements.',
+          'పాస్‌వర్డ్ అన్ని నిబంధనలకు సరిపోలలేదు.',
+        ),
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
     try {
       if (cancel) {
         await widget.db.auth.signOut(scope: SignOutScope.local);
       } else {
-        if (password.text.length < 8) throw const FormatException();
         await widget.db.auth.updateUser(
           UserAttributes(password: password.text),
         );
       }
       if (mounted) widget.done();
-    } catch (_) {
-      if (mounted) setState(() => failed = true);
+    } catch (e) {
+      if (!mounted) return;
+      final code = e is AuthException ? e.code : null;
+      error = cancel
+          ? t(
+              'Could not sign out. Try again.',
+              'నిష్క్రమించలేకపోయాము. మళ్లీ ప్రయత్నించండి.',
+            )
+          : switch (code) {
+              'weak_password' => t(
+                'This password was rejected. Choose a stronger password.',
+                'ఈ పాస్‌వర్డ్‌ను అంగీకరించలేదు. మరింత బలమైన పాస్‌వర్డ్‌ను ఎంచుకోండి.',
+              ),
+              'same_password' => t(
+                'Choose a password different from your current one.',
+                'ప్రస్తుత పాస్‌వర్డ్‌కు భిన్నమైన పాస్‌వర్డ్‌ను ఎంచుకోండి.',
+              ),
+              _ => t(
+                'Could not update your password. Please try again.',
+                'పాస్‌వర్డ్ మార్చలేకపోయాము. మళ్లీ ప్రయత్నించండి.',
+              ),
+            };
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -359,16 +404,25 @@ class _SetPasswordState extends State<SetPassword> {
                 obscureText: true,
                 autocorrect: false,
                 enableSuggestions: false,
+                readOnly: busy,
+                autofillHints: const [AutofillHints.newPassword],
+                onChanged: (_) {
+                  if (error != null) setState(() => error = null);
+                },
                 decoration: InputDecoration(
                   labelText: t('New password', 'కొత్త పాస్‌వర్డ్'),
-                  helperText: t('At least 8 characters', 'కనీసం 8 అక్షరాలు'),
                 ),
               ),
-              if (failed)
-                Text(
-                  t(
-                    'Password update failed. Check details or try again.',
-                    'పాస్‌వర్డ్ మార్పు విఫలం. మళ్లీ ప్రయత్నించండి.',
+              const SizedBox(height: 8),
+              Text(requirements, style: Theme.of(context).textTheme.bodySmall),
+              if (error != null)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
               gap,
