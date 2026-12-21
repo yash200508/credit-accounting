@@ -1,4 +1,5 @@
 import type {
+  AccessMember,
   Bill,
   Customer,
   Driver,
@@ -197,6 +198,11 @@ export class Demo {
     { id: 'demo-MANAGER', name: users.MANAGER, role: 'MANAGER' },
     { id: 'demo-ATTENDANT', name: users.ATTENDANT, role: 'ATTENDANT' },
     ...['Anil', 'Meena', 'Ram'].map((name) => ({ id: 'staff-' + name, name, role: 'ATTENDANT' as const })),
+  ];
+  private access: AccessMember[] = [
+    ...this.team.map((p) => ({ ...p, role: p.role as 'MANAGER' | 'ATTENDANT', active: true })),
+    { id: 'demo-CUSTOMER', role: 'CUSTOMER', name: users.CUSTOMER, active: true, phoneLast4: '0100' },
+    { id: 'demo-DRIVER', role: 'DRIVER', name: users.DRIVER, active: true, phoneLast4: '0170' },
   ];
   private bills: Bill[] = [];
   private entries: Entry[] = [];
@@ -514,7 +520,14 @@ export class Demo {
       stations: [station],
       managerLimit: this.admin ? this.managerLimit : null,
       timeZone: 'Asia/Kolkata',
-      ...(this.admin ? { daily: this.daily(now), suppliers: this.suppliers, team: this.team } : {}),
+      ...(this.admin
+        ? {
+            daily: this.daily(now),
+            suppliers: this.suppliers,
+            team: this.team.filter((p) => this.access.some((a) => a.id === p.id && a.active)),
+          }
+        : {}),
+      ...(this.role === 'OWNER' ? { accessMembers: this.access } : {}),
       customers,
       products: this.products.map((p) => (this.staff ? p : { ...p, stock: null, capacity: null })),
       drivers: this.drivers
@@ -544,6 +557,7 @@ export class Demo {
   async call(action: string, payload?: Payload): Promise<Payload>;
   async call(action: string, p: Payload = {}): Promise<Payload | State> {
     check(!p.stationId || p.stationId === station.id, 'NO_ACCESS');
+    check(!this.access.some((a) => a.id === 'demo-' + this.role && !a.active), 'NO_ACCESS');
     check(this.role !== 'DRIVER' || this.drivers[0].active, 'NO_ACCESS');
     const now = this.clock();
     for (const request of this.requests) {
@@ -586,6 +600,7 @@ export class Demo {
       case 'customer':
       case 'driver':
       case 'toggle_driver':
+      case 'set_access':
       case 'link':
         return this.manage(action, p);
       case 'revoke_qr':
@@ -605,6 +620,7 @@ export class Demo {
         const token = field(p.token);
         const isDriver = token === this.driverToken && this.drivers[0].active;
         check(token && (isDriver || token === this.customerToken), 'QR_INVALID');
+        check(!this.access.some((a) => a.id === 'demo-CUSTOMER' && !a.active), 'QR_INVALID');
         const c = this.customers[0];
         const driver = isDriver ? users.DRIVER : null;
         if (action === 'lookup') {
@@ -792,6 +808,30 @@ export class Demo {
         }
         return { id: driver.id };
       }
+      case 'set_access': {
+        check(owner);
+        const member = this.access.find((a) => a.id === p.id);
+        check(member && typeof p.active === 'boolean', 'ACCESS_UNAVAILABLE');
+        if (!p.active) {
+          const affected = this.requests.filter(
+            (r) =>
+              member.id === 'demo-' + r.actor ||
+              (member.id === 'demo-CUSTOMER' && r.customerId === accountId) ||
+              (member.id === 'demo-DRIVER' && r.driverId === driverId),
+          );
+          check(
+            !this.shifts.some((sh) => sh.staff === member.name && sh.status === 'OPEN') &&
+              !affected.some((r) => r.status === 'DISPENSING'),
+            'ACCESS_BUSY',
+          );
+          for (const r of affected) if (waiting(r)) r.status = 'CANCELLED';
+          if (member.id === 'demo-CUSTOMER') this.credentials.CUSTOMER = '';
+          if (member.id === 'demo-DRIVER') this.credentials.DRIVER = '';
+          this.collection = undefined;
+        }
+        member.active = p.active;
+        return { id: member.id };
+      }
       case 'link': {
         check(
           this.admin &&
@@ -808,9 +848,16 @@ export class Demo {
               ? this.drivers.find((d) => d.phone === number && d.active)
               : { id: id() };
         check(subject, 'LINK_UNAVAILABLE');
-        if (p.role === 'MANAGER' || p.role === 'ATTENDANT') {
-          this.team.push({ id: subject.id, role: p.role, name: name(p.name) });
-        }
+        const displayName = 'name' in subject ? subject.name : name(p.name);
+        if (p.role === 'MANAGER' || p.role === 'ATTENDANT')
+          this.team.push({ id: subject.id, role: p.role, name: displayName });
+        this.access.push({
+          id: subject.id,
+          role: p.role,
+          name: displayName,
+          active: true,
+          phoneLast4: number.slice(-4),
+        });
         this.members.add(number);
         return { id: subject.id };
       }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   BadgeCheck,
   ClipboardCheck,
@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   UserRoundPlus,
 } from 'lucide-react';
-import { decimal, litres, money, type Entry, type Shift } from './data';
+import { decimal, litres, money, type AccessMember, type Entry, type Shift } from './data';
 import {
   dateKey,
   download,
@@ -381,6 +381,106 @@ export function Shifts() {
   );
 }
 
+function StationAccess({ members }: { members: AccessMember[] }) {
+  const { s, t, owner, run, busy } = useApp();
+  const [query, search] = useState('');
+  const [person, select] = useState<AccessMember | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  if (!owner) return null;
+  const actionText = (p: AccessMember) =>
+    p.active ? t('Pause access', 'అనుమతి నిలిపివేయండి') : t('Restore access', 'అనుమతి పునరుద్ధరించండి');
+  const describe = (p: AccessMember) =>
+    [label(t, p.role), p.phoneLast4 ? '•••• ' + p.phoneLast4 : null].filter(Boolean).join(' · ');
+  const matches = members.filter((p) =>
+    (p.name + ' ' + describe(p)).toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  return (
+    <section className="panel stack">
+      <div className="between">
+        <h2>{t('Station access', 'స్టేషన్ అనుమతులు')}</h2>
+        <input
+          type="search"
+          aria-label={t('Find a member', 'సభ్యులను వెతకండి')}
+          placeholder={t('Name, role or last 4 digits', 'పేరు, పాత్ర లేదా చివరి 4 అంకెలు')}
+          value={query}
+          onChange={(e) => search(e.target.value)}
+        />
+      </div>
+      <Help>
+        {t(
+          'Manage sign-in at this station. Pausing access keeps past bills and balances intact.',
+          'ఈ స్టేషన్ లాగిన్ అనుమతులు మార్చండి. అనుమతి నిలిపినా పాత బిల్లులు, బకాయిలు మారవు.',
+        )}
+      </Help>
+      {matches.length === 0 && <Empty />}
+      <ul className="member-list">
+        {matches.map((p) => (
+          <li key={p.id}>
+            <div>
+              <b>{p.name}</b>
+              <small>{describe(p)}</small>
+            </div>
+            <span className={p.active ? 'pill' : 'pill danger'}>
+              {p.active ? t('Active', 'యాక్టివ్') : t('Paused', 'నిలిపివేశారు')}
+            </span>
+            <button
+              disabled={busy}
+              onClick={() => {
+                select(p);
+                dialog.current?.showModal();
+              }}
+            >
+              {actionText(p)}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <dialog
+        className="panel access-dialog"
+        ref={dialog}
+        aria-labelledby="access-question"
+        onClose={() => select(null)}
+      >
+        {person && (
+          <div className="stack">
+            <h2 id="access-question">{actionText(person)}?</h2>
+            <div className="inset">
+              <b>{person.name}</b>
+              <small>
+                {describe(person)} · {s.station}
+              </small>
+            </div>
+            <p>
+              {person.active
+                ? t(
+                    'This stops station access and cancels their unused approvals and requests. They may need a new QR after access is restored.',
+                    'స్టేషన్ అనుమతి ఆగిపోతుంది. వాడని ఆమోదాలు, అభ్యర్థనలు రద్దవుతాయి. అనుమతి పునరుద్ధరించాక కొత్త QR అవసరం కావచ్చు.',
+                  )
+                : t(
+                    'They will regain access with the same role. Driver permissions are managed separately.',
+                    'అదే పాత్రతో మళ్లీ అనుమతి పొందుతారు. డ్రైవర్ అనుమతులు వేరుగా ఉంటాయి.',
+                  )}
+            </p>
+            <div className="between">
+              <button onClick={() => dialog.current?.close()}>{t('Cancel', 'రద్దు')}</button>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => {
+                  dialog.current?.close();
+                  void run('set_access', { id: person.id, active: !person.active });
+                }}
+              >
+                {actionText(person)}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+    </section>
+  );
+}
+
 export function Team() {
   const { s, t, go, admin, owner } = useApp();
   const [query, search] = useState('');
@@ -422,6 +522,7 @@ export function Team() {
           )}
         </section>
       </div>
+      {owner && s.accessMembers && <StationAccess members={s.accessMembers} />}
       <section className="panel stack">
         <div className="between">
           <h2>{t('Station team', 'స్టేషన్ సిబ్బంది')}</h2>

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -22,6 +23,9 @@ const _demo = bool.fromEnvironment(
 class DeviceSession extends LocalStorage {
   final vault = const FlutterSecureStorage();
   final slot = 'bunkwise.${Uri.parse(_url).host}';
+  // A phone OTP creates a Supabase session before the password is saved.
+  // Keep the intermediate session in memory only.
+  bool settingPassword = false;
   @override
   Future<void> initialize() async {}
   @override
@@ -29,8 +33,12 @@ class DeviceSession extends LocalStorage {
   @override
   Future<String?> accessToken() => vault.read(key: slot);
   @override
-  Future<void> persistSession(String persistSessionString) =>
-      vault.write(key: slot, value: persistSessionString);
+  Future<void> persistSession(String persistSessionString) async {
+    if (!settingPassword) {
+      await vault.write(key: slot, value: persistSessionString);
+    }
+  }
+
   @override
   Future<void> removePersistedSession() => vault.delete(key: slot);
 }
@@ -46,13 +54,15 @@ bool isHttps(String raw) {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SupabaseClient? db;
+  DeviceSession? session;
   if (isHttps(_url) && _key.startsWith('sb_publishable_')) {
     try {
+      session = DeviceSession();
       await Supabase.initialize(
         url: _url,
         publishableKey: _key,
         authOptions: FlutterAuthClientOptions(
-          localStorage: DeviceSession(),
+          localStorage: session,
           detectSessionInUri: false,
         ),
       );
@@ -65,13 +75,14 @@ Future<void> main() async {
   try {
     prefs = await SharedPreferences.getInstance();
   } catch (_) {}
-  runApp(Bunkwise(db: db, prefs: prefs));
+  runApp(Bunkwise(db: db, prefs: prefs, session: session));
 }
 
 class Bunkwise extends StatefulWidget {
-  const Bunkwise({super.key, required this.db, this.prefs});
+  const Bunkwise({super.key, required this.db, this.prefs, this.session});
   final SharedPreferences? prefs;
   final SupabaseClient? db;
+  final DeviceSession? session;
   @override
   State<Bunkwise> createState() => _BunkwiseState();
 }
@@ -86,7 +97,25 @@ class _BunkwiseState extends State<Bunkwise> {
           .firstOrNull ??
       ThemeMode.system;
   final sample = DemoStation();
+  final locked = ValueNotifier(false);
   bool confirming = false;
+
+  void setVerification(bool value) {
+    widget.session?.settingPassword = value;
+    setState(() => confirming = value);
+  }
+
+  Future<void> passwordSaved() async {
+    final saved = widget.db?.auth.currentSession;
+    if (saved == null || saved.user.id != user) return;
+    setVerification(false);
+    try {
+      await widget.session?.persistSession(jsonEncode(saved.toJson()));
+    } catch (_) {
+      // Stay signed in only until the app is closed if storage is unavailable.
+    }
+  }
+
   void changeMode(ThemeMode next) {
     setState(() => mode = next);
     widget.prefs?.setString('theme', next.name);
@@ -94,6 +123,7 @@ class _BunkwiseState extends State<Bunkwise> {
 
   void demoRole(String? role) {
     setState(() {
+      nav = GlobalKey<NavigatorState>();
       user = role;
       api = role == null
           ? null
@@ -105,7 +135,7 @@ class _BunkwiseState extends State<Bunkwise> {
     });
   }
 
-  final nav = GlobalKey<NavigatorState>();
+  var nav = GlobalKey<NavigatorState>();
   StreamSubscription<AuthState>? changes;
   String? user;
   BunkApi? api;
@@ -115,11 +145,18 @@ class _BunkwiseState extends State<Bunkwise> {
     final db = widget.db;
     if (db == null) return;
     void refresh() {
+      if (!mounted) return;
       final next = db.auth.currentUser?.id;
       if (next == user) return;
-      nav.currentState?.popUntil((page) => page.isFirst);
+      // Replace the entire route stack, including any open receipt or QR.
+      api?.releaseStation();
+      nav = GlobalKey<NavigatorState>();
+      locked.value = false;
       setState(() {
-        if (next == null) confirming = false;
+        if (next == null || user != null) {
+          confirming = false;
+          widget.session?.settingPassword = false;
+        }
         user = next;
         api = user == null
             ? null
@@ -131,8 +168,12 @@ class _BunkwiseState extends State<Bunkwise> {
                   final value = await db
                       .rpc('bunk', params: {'action': action, 'payload': args})
                       .timeout(const Duration(seconds: 20));
+                  if (db.auth.currentUser?.id != next) {
+                    throw const StationAccessChanged();
+                  }
                   return value as Json;
                 },
+                userId: next,
                 proofs: (path, bytes) async {
                   if (db.auth.currentUser?.id != next) {
                     throw StateError('Signed out');
@@ -190,6 +231,7 @@ class _BunkwiseState extends State<Bunkwise> {
   @override
   void dispose() {
     changes?.cancel();
+    locked.dispose();
     super.dispose();
   }
 
@@ -255,6 +297,7 @@ class _BunkwiseState extends State<Bunkwise> {
           )
         : null;
     return MaterialApp(
+      key: ValueKey(user),
       navigatorKey: nav,
       debugShowCheckedModeBanner: false,
       title: 'Bunkwise',
@@ -264,16 +307,27 @@ class _BunkwiseState extends State<Bunkwise> {
       theme: bunkTheme(false),
       darkTheme: bunkTheme(true),
       themeMode: mode,
+      builder: (context, child) => ValueListenableBuilder<bool>(
+        valueListenable: locked,
+        child: child,
+        builder: (context, hidden, child) => Stack(
+          fit: StackFit.expand,
+          children: [
+            ExcludeFocus(
+              excluding: hidden,
+              child: Offstage(offstage: hidden, child: child),
+            ),
+            if (hidden)
+              const Material(child: Center(child: CircularProgressIndicator())),
+          ],
+        ),
+      ),
       home: api != null && confirming && db != null
-          ? SetPassword(
-              db: db,
-              te: te,
-              done: () => setState(() => confirming = false),
-            )
+          ? SetPassword(db: db, te: te, done: passwordSaved)
           : api == null
           ? Login(
               db: db,
-              beginVerification: (v) => setState(() => confirming = v),
+              beginVerification: setVerification,
               te: te,
               language: tools,
               web: web,
@@ -284,6 +338,7 @@ class _BunkwiseState extends State<Bunkwise> {
           : Dashboard(
               key: ValueKey(user),
               api: api!,
+              locked: locked,
               te: te,
               language: tools,
               web: web,
@@ -360,7 +415,7 @@ class _SetPasswordState extends State<SetPassword> {
           UserAttributes(password: password.text),
         );
       }
-      if (mounted) widget.done();
+      if (mounted && !cancel) widget.done();
     } catch (e) {
       if (!mounted) return;
       final code = e is AuthException ? e.code : null;
@@ -467,7 +522,16 @@ class _LoginState extends State<Login> {
   final password = TextEditingController();
   final code = TextEditingController();
   String? sentTo;
-  bool verify = false;
+  bool verify = false, firstAccess = false;
+  void step({bool? create}) => setState(() {
+    verify = create != null;
+    firstAccess = create == true;
+    sentTo = null;
+    failed = false;
+    password.clear();
+    code.clear();
+    if (verify && id.text.contains('@')) id.clear();
+  });
   Future<void> verifyPhone() async {
     final db = widget.db;
     if (db == null || busy) return;
@@ -475,22 +539,26 @@ class _LoginState extends State<Login> {
       busy = true;
       failed = false;
     });
-    final raw = id.text.replaceAll(RegExp(r'[ ()-]'), '');
-    final phone = RegExp(r'^\d{10}$').hasMatch(raw) ? '+91$raw' : raw;
+    final phone = stationPhone(id.text);
     try {
       if (sentTo == null) {
-        if (!RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(phone)) {
-          throw const FormatException();
-        }
-        await db.auth.signInWithOtp(phone: phone, shouldCreateUser: true);
+        if (phone == null) throw const FormatException();
+        await db.auth.signInWithOtp(
+          phone: phone,
+          shouldCreateUser: firstAccess,
+        );
         if (mounted) setState(() => sentTo = phone);
       } else {
+        if (!RegExp(r'^\d{6,10}$').hasMatch(code.text.trim())) {
+          throw const FormatException();
+        }
         widget.beginVerification(true);
-        await db.auth.verifyOTP(
+        final response = await db.auth.verifyOTP(
           phone: sentTo,
           token: code.text.trim(),
           type: OtpType.sms,
         );
+        if (response.session == null) throw const FormatException();
       }
     } catch (_) {
       if (mounted) {
@@ -520,14 +588,15 @@ class _LoginState extends State<Login> {
     });
     final value = id.text.trim();
     try {
+      final email = value.contains('@');
+      final phone = email ? null : stationPhone(value);
+      if ((!email && phone == null) || password.text.isEmpty) {
+        throw const FormatException();
+      }
       await widget.db!.auth
           .signInWithPassword(
-            email: value.contains('@') ? value : null,
-            phone: value.contains('@')
-                ? null
-                : RegExp(r'^\d{10}$').hasMatch(value)
-                ? '+91$value'
-                : value,
+            email: email ? value : null,
+            phone: phone,
             password: password.text,
           )
           .timeout(const Duration(seconds: 20));
@@ -597,12 +666,31 @@ class _LoginState extends State<Login> {
                   else ...[
                     Text(
                       verify
-                          ? t('Verify phone', 'ఫోన్ ధృవీకరణ')
+                          ? firstAccess
+                                ? t('First sign-in', 'మొదటి ప్రవేశం')
+                                : t('Reset password', 'పాస్‌వర్డ్ మార్చండి')
                           : t(
                               'Sign in to your account',
                               'మీ ఖాతాలోకి ప్రవేశించండి',
                             ),
                       style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      verify
+                          ? firstAccess
+                                ? t(
+                                    'Verify your phone and set a password. Your station must link this number before you can enter.',
+                                    'ఫోన్ నంబర్‌ను ధృవీకరించి పాస్‌వర్డ్ పెట్టండి. స్టేషన్ ఈ నంబరును జత చేసిన తర్వాతే ప్రవేశం లభిస్తుంది.',
+                                  )
+                                : t(
+                                    'Enter the verified phone linked to your account. For email-only access, contact your station owner.',
+                                    'మీ ఖాతాకు జత చేసిన ఫోన్ నంబర్ నమోదు చేయండి. ఈమెయిల్ మాత్రమే ఉంటే స్టేషన్ యజమానిని సంప్రదించండి.',
+                                  )
+                          : t(
+                              'Your station assigns your role and permissions.',
+                              'స్టేషన్ మీ పాత్ర, అనుమతులు నిర్ణయిస్తుంది.',
+                            ),
                     ),
                     const SizedBox(height: 24),
                     TextField(
@@ -612,6 +700,11 @@ class _LoginState extends State<Login> {
                           ? TextInputType.phone
                           : TextInputType.text,
                       autocorrect: false,
+                      autofillHints: [
+                        verify
+                            ? AutofillHints.telephoneNumber
+                            : AutofillHints.username,
+                      ],
                       textInputAction: TextInputAction.next,
                       decoration: InputDecoration(
                         labelText: verify
@@ -626,22 +719,19 @@ class _LoginState extends State<Login> {
                     if (verify && sentTo != null)
                       TextField(
                         controller: code,
+                        readOnly: busy,
+                        onSubmitted: (_) => verifyPhone(),
                         keyboardType: TextInputType.number,
                         autofillHints: const [AutofillHints.oneTimeCode],
                         decoration: InputDecoration(
                           labelText: t('Verification code', 'ధృవీకరణ కోడ్'),
                         ),
                       )
-                    else if (verify)
-                      Text(
-                        t(
-                          'For new access or password recovery. Your station must link your verified phone.',
-                          'మొదటి ప్రవేశం లేదా పాస్‌వర్డ్ మార్పు కోసం. స్టేషన్ మీ ఫోన్ నంబరును జత చేయాలి.',
-                        ),
-                      )
-                    else
+                    else if (!verify)
                       TextField(
                         controller: password,
+                        readOnly: busy,
+                        autofillHints: const [AutofillHints.password],
                         obscureText: true,
                         autocorrect: false,
                         enableSuggestions: false,
@@ -654,10 +744,20 @@ class _LoginState extends State<Login> {
                       Padding(
                         padding: const EdgeInsets.only(top: 12),
                         child: Text(
-                          t(
-                            'Sign-in failed. Check your connection and details.',
-                            'ప్రవేశించలేకపోయాము. ఇంటర్నెట్, వివరాలు తనిఖీ చేయండి.',
-                          ),
+                          verify
+                              ? sentTo == null
+                                    ? t(
+                                        'Check your phone number and connection, then try again.',
+                                        'ఫోన్ నంబర్, ఇంటర్నెట్ తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+                                      )
+                                    : t(
+                                        'Check the code. If it expired, go back and request a new one.',
+                                        'కోడ్ తనిఖీ చేయండి. గడువు ముగిస్తే వెనక్కి వెళ్లి కొత్త కోడ్ అడగండి.',
+                                      )
+                              : t(
+                                  'Sign-in failed. Check your connection and details.',
+                                  'ప్రవేశించలేకపోయాము. ఇంటర్నెట్, వివరాలు తనిఖీ చేయండి.',
+                                ),
                           style: TextStyle(
                             color: Theme.of(context).colorScheme.error,
                           ),
@@ -680,25 +780,23 @@ class _LoginState extends State<Login> {
                             : t('Sign in', 'ప్రవేశించండి'),
                       ),
                     ),
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => setState(() {
-                              verify = !verify;
-                              sentTo = null;
-                              failed = false;
-                              password.clear();
-                              code.clear();
-                            }),
-                      child: Text(
-                        verify
-                            ? t('Back to sign in', 'వెనక్కి')
-                            : t(
-                                'First sign-in or forgot password?',
-                                'మొదటి ప్రవేశమా లేదా పాస్‌వర్డ్ మర్చిపోయారా?',
-                              ),
+                    if (verify)
+                      TextButton(
+                        onPressed: busy ? null : () => step(),
+                        child: Text(t('Back to sign in', 'వెనక్కి')),
+                      )
+                    else ...[
+                      TextButton(
+                        onPressed: busy ? null : () => step(create: false),
+                        child: Text(
+                          t('Forgot password?', 'పాస్‌వర్డ్ మర్చిపోయారా?'),
+                        ),
                       ),
-                    ),
+                      OutlinedButton(
+                        onPressed: busy ? null : () => step(create: true),
+                        child: Text(t('First sign-in', 'మొదటి ప్రవేశం')),
+                      ),
+                    ],
                     if (widget.web != null)
                       TextButton(
                         onPressed: () => launchUrl(

@@ -5,7 +5,10 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const inside = (page: Page, name: string) => page.locator('main').getByRole('button', { name, exact: true });
 const menu = async (page: Page) => {
   // After a reload the desktop and mobile controls may both be absent until hydration.
-  await page.locator('header button.mobile:visible, header .profile button[aria-expanded]:visible').first().click();
+  await page
+    .locator('header button.mobile:visible, header .profile button[aria-expanded]:visible')
+    .first()
+    .click();
   await expect(page.locator('aside')).toBeVisible();
 };
 async function as(page: Page, role: Role) {
@@ -34,28 +37,41 @@ test('the installable sample reopens offline with only static files cached', asy
     const link = document.querySelector<HTMLLinkElement>('link[rel=manifest]')!;
     const response = await fetch(link.href);
     const data = await response.json();
-    const sizes = await Promise.all(data.icons.map(async (icon: { src: string }) => {
-      const image = new Image();
-      image.src = icon.src;
-      await image.decode();
-      return [image.naturalWidth, image.naturalHeight];
-    }));
+    const sizes = await Promise.all(
+      data.icons.map(async (icon: { src: string }) => {
+        const image = new Image();
+        image.src = icon.src;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      }),
+    );
     return { display: data.display, start: data.start_url, scope: data.scope, sizes };
   });
-  expect(manifest).toEqual({ display: 'standalone', start: '/', scope: '/', sizes: [[192, 192], [512, 512]] });
-  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-  const cacheContents = () => page.evaluate(async () => {
-    const names = await caches.keys();
-    const urls = (await Promise.all(names.map(async (name) => (await caches.open(name)).keys()))).flat();
-    return urls.map((req) => req.url).sort();
+  expect(manifest).toEqual({
+    display: 'standalone',
+    start: '/',
+    scope: '/',
+    sizes: [
+      [192, 192],
+      [512, 512],
+    ],
   });
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  const cacheContents = () =>
+    page.evaluate(async () => {
+      const names = await caches.keys();
+      const urls = (await Promise.all(names.map(async (name) => (await caches.open(name)).keys()))).flat();
+      return urls.map((req) => req.url).sort();
+    });
   const initial = await cacheContents();
   expect(initial).toContain(new URL('/', page.url()).href);
   for (const src of initial) {
     const url = new URL(src);
     expect(url.origin).toBe(new URL(page.url()).origin);
     expect(url.search).toBe('');
-    expect(url.pathname).toMatch(/^\/(?:|manifest\.webmanifest|[\w-]+\.(?:png|svg|woff2)|_next\/static\/.+\.(?:js|css|woff2))$/);
+    expect(url.pathname).toMatch(
+      /^\/(?:|manifest\.webmanifest|[\w-]+\.(?:png|svg|woff2)|_next\/static\/.+\.(?:js|css|woff2))$/,
+    );
   }
   await as(page, 'CUSTOMER');
   await page.locator('.alertRecord').first().click();
@@ -84,7 +100,8 @@ test('ZXing scans the issued driver QR through a simulated camera', async ({ pag
     copy.setAttribute('width', String(pixels));
     copy.setAttribute('height', String(pixels));
     const image = new Image();
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+    image.src =
+      'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
     await image.decode();
     const video = document.createElement('canvas');
     video.height = video.width = pixels + 100;
@@ -337,6 +354,26 @@ test('only the owner clears an attendant cash discrepancy before day close', asy
   await expect(main).toContainText('Day closed');
 });
 
+test('owner pauses and restores station access, manager cannot change it', async ({ page }) => {
+  await menu(page);
+  await button(page, 'Team & access').click();
+  await page.getByRole('searchbox', { name: 'Find a member' }).fill('Deepa');
+  const person = page.getByRole('listitem').filter({ hasText: 'Deepa Rao' });
+  for (const action of ['Pause access', 'Restore access']) {
+    await person.getByRole('button', { name: action }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Deepa Rao');
+    await dialog.getByRole('button', { name: action }).click();
+    await expect(person).toContainText(action === 'Pause access' ? 'Paused' : 'Active');
+  }
+  await fits(page);
+  await as(page, 'MANAGER');
+  await menu(page);
+  await button(page, 'Team & access').click();
+  await expect(page.getByRole('heading', { name: 'Station team' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Station access' })).toHaveCount(0);
+});
+
 test('owner creates an account, changes its terms and manages driver access', async ({ page }) => {
   const main = page.locator('main');
   await button(page, 'Accounts').click();
@@ -385,7 +422,9 @@ test('owner creates an account, changes its terms and manages driver access', as
   await expect(inside(page, 'Disable')).toBeVisible();
 });
 
-test('overpayment explains the excess and lets the owner correct it to a partial payment', async ({ page }) => {
+test('overpayment explains the excess and lets the owner correct it to a partial payment', async ({
+  page,
+}) => {
   const main = page.locator('main');
   const openKiran = async () => {
     await button(page, 'Accounts').click();

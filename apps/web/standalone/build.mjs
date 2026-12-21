@@ -10,6 +10,7 @@ const result = await Bun.build({
   define: {
     'process.env.NODE_ENV': '"production"',
     'process.env.NEXT_PUBLIC_DEMO_MODE': '"1"',
+    'process.env.NEXT_PUBLIC_TEST_EMAIL_ONLY': '"0"',
     'process.env.NEXT_PUBLIC_SUPABASE_URL': 'undefined',
     'process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': 'undefined',
     'process.env.NEXT_PUBLIC_FIREBASE_CONFIG': 'undefined',

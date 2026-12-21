@@ -156,22 +156,85 @@ extension _StationActions on _DashboardState {
     }
   }
 
-  void link() => submitForm(
-    'link',
-    t('Link verified phone', 'ధృవీకరించిన ఫోన్ జతచేయండి'),
-    [
-      Field(
-        'role',
-        t('Role', 'పాత్ర'),
-        options: {
-          for (final r in ['CUSTOMER', 'DRIVER', 'MANAGER', 'ATTENDANT'])
-            r: roleText(r),
-        },
+  Future<void> link() async {
+    if (!manager || widget.api.demo) return;
+    final station = data['stationId'];
+    final roles = [
+      'CUSTOMER',
+      'DRIVER',
+      if (role == 'OWNER') ...['MANAGER', 'ATTENDANT'],
+    ];
+    final chosen = await ask(
+      t('Link verified phone', 'ధృవీకరించిన ఫోన్ జతచేయండి'),
+      [
+        Field(
+          'role',
+          t('Role', 'పాత్ర'),
+          options: {for (final r in roles) r: roleText(r)},
+        ),
+        phoneField(),
+      ],
+      note: t(
+        'Ask the user to verify their phone first. For a customer or driver, use the number on their existing record.',
+        'ముందుగా ఫోన్ నంబర్‌ను ధృవీకరించమని అడగండి. ఖాతాదారు లేదా డ్రైవర్‌కు వారి రికార్డులోని నంబర్ వాడండి.',
       ),
-      nameField(),
-      phoneField(),
-    ],
-  );
+    );
+    if (chosen == null || !mounted || station != data['stationId']) return;
+    final selectedRole = chosen['role'] as String;
+    if (canBill(selectedRole)) {
+      final named = await ask(roleText(selectedRole), [
+        nameField(),
+      ], note: chosen['phone']);
+      if (named == null) return;
+      chosen.addAll(named);
+    }
+    if (!mounted || station != data['stationId']) return;
+    if (await confirm(
+          t('Grant station access?', 'స్టేషన్ అనుమతి ఇవ్వాలా?'),
+          [
+            data['station'],
+            roleText(selectedRole),
+            chosen['name'],
+            chosen['phone'],
+          ].whereType<String>().join('\n'),
+        ) &&
+        manager &&
+        station == data['stationId']) {
+      await run('link', chosen);
+    }
+  }
+
+  Future<void> setMemberAccess(Json person) async {
+    if (role != 'OWNER') return;
+    final station = data['stationId'];
+    final active = person['active'] == true;
+    final confirmed = await confirm(
+      active
+          ? t('Pause access?', 'అనుమతి నిలిపివేయాలా?')
+          : t('Restore access?', 'అనుమతి పునరుద్ధరించాలా?'),
+      [
+        data['station'],
+        person['name'],
+        memberDetail(person),
+        active
+            ? t(
+                'They will lose station access. Their unused approvals, pending requests and QR codes will be cancelled.',
+                'స్టేషన్ ప్రవేశం ఆగుతుంది. ఉపయోగించని అనుమతులు, పెండింగ్ అభ్యర్థనలు, QR కోడ్‌లు రద్దవుతాయి.',
+              )
+            : t(
+                'They can use this station again with the same role. Cancelled approvals and QR codes stay cancelled.',
+                'వారు మళ్లీ అదే పాత్రతో ఈ స్టేషన్‌ను ఉపయోగించవచ్చు. రద్దైన అనుమతులు, QR కోడ్‌లు తిరిగి పనిచేయవు.',
+              ),
+      ].join('\n'),
+    );
+    if (confirmed &&
+        mounted &&
+        role == 'OWNER' &&
+        data['stationId'] == station) {
+      await run('set_access', {'id': person['id'], 'active': !active});
+    }
+  }
+
   void openShift() =>
       submitForm('open_shift', t('Open shift', 'షిఫ్ట్ ప్రారంభించండి'), [
         nozzleField(),
@@ -349,18 +412,18 @@ extension _StationActions on _DashboardState {
       final result = await run('issue_qr', {});
       qrToken = result?['token'];
     }
-    if (qrToken == null || !mounted) return;
+    final token = qrToken;
+    if (token == null || !mounted) return;
+    final screen = QrScreen(
+      token: token,
+      te: te,
+      station: data['station'],
+      name: data['name'] ?? roleText(role),
+      driver: role == 'DRIVER',
+    );
     await Navigator.push<void>(
       context,
-      MaterialPageRoute(
-        builder: (_) => QrScreen(
-          token: qrToken!,
-          te: te,
-          station: data['station'],
-          name: data['name'] ?? roleText(role),
-          driver: role == 'DRIVER',
-        ),
-      ),
+      MaterialPageRoute(builder: (_) => screen),
     );
   }
 

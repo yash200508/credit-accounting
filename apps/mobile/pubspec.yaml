@@ -23,6 +23,7 @@ dependencies:
   image_picker: ^1.2.4
   image: ^4.13.1
 dev_dependencies:
+  http: 1.7.0
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0

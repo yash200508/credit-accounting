@@ -1,0 +1,238 @@
+import { test, expect, type Browser, type Locator, type Page } from '@playwright/test';
+
+// These are the fake phone suffixes provisioned in the disposable Supabase
+// stack, not a role switch. Each identity gets its own browser storage.
+const identities = { Owner: 1, Manager: 3, Attendant: 4, Customer: 5, Driver: 6, Unlinked: 7 };
+type User = keyof typeof identities;
+const phone = (user: User) => '+1202555010' + identities[user];
+const button = (root: Page | Locator, name: string) => root.getByRole('button', { name, exact: true });
+const inside = (page: Page, name: string) => button(page.locator('main'), name);
+const origin = 'http://127.0.0.1:3194';
+const api = 'http://127.0.0.1:54321';
+
+async function openLogin(browser: Browser, mobile = false) {
+  if (process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || !process.env.BUNK_FIXTURE_PASSWORDS)
+    throw Error('Requires the disposable connected CI fixtures');
+  const page = await browser.newPage({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1014 },
+    isMobile: mobile,
+    hasTouch: mobile,
+    serviceWorkers: 'block',
+  });
+  // Do not let a misconfigured build reach a hosted project or messaging service.
+  await page
+    .context()
+    .route('**/*', (route) =>
+      [origin, api].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
+    );
+  await page.goto(origin);
+  await expect(button(page, 'Sign in')).toBeVisible();
+  return page;
+}
+
+async function signIn(page: Page, user: User) {
+  const passwords = JSON.parse(process.env.BUNK_FIXTURE_PASSWORDS!);
+  await page.getByLabel('Phone number', { exact: true }).fill(phone(user));
+  await page.getByLabel('Password', { exact: true }).fill(passwords[identities[user]]);
+  await button(page, 'Sign in').click();
+}
+
+async function menu(page: Page) {
+  await page
+    .locator('header button.mobile:visible, header .profile button[aria-expanded]:visible')
+    .first()
+    .click();
+  await expect(page.locator('aside')).toBeVisible();
+  return page.locator('aside');
+}
+
+async function checkRole(page: Page, role: Exclude<User, 'Unlinked'>) {
+  const panel = await menu(page);
+  await expect(panel).toContainText(role + ' · Fixture A North');
+  await expect(page.locator('select.demo')).toHaveCount(0);
+  await expect(button(panel, 'Team & access')).toHaveCount(['Owner', 'Manager'].includes(role) ? 1 : 0);
+  await expect(button(panel, 'Collect via QR')).toHaveCount(['Customer', 'Driver'].includes(role) ? 0 : 1);
+  await panel.locator('button.icon').click();
+  await expect(panel).toHaveCount(0);
+}
+
+async function denied(page: Page) {
+  await expect(page.getByRole('alert')).toContainText('No active station access');
+  await expect(button(page, 'Check access')).toBeVisible();
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('main, aside, select.demo')).toHaveCount(0);
+}
+
+async function signOut(page: Page) {
+  const logout = page.waitForResponse(
+    (r) => r.url().startsWith(api + '/auth/v1/logout') && r.request().method() === 'POST',
+  );
+  await button(await menu(page), 'Sign out').click();
+  expect((await logout).ok()).toBe(true);
+  await expect(button(page, 'Sign in')).toBeVisible();
+  await page.reload();
+  await expect(button(page, 'Sign in')).toBeVisible();
+  await expect(page.locator('main, aside')).toHaveCount(0);
+}
+
+test('owner links a verified phone, suspends a manager session, and restores it', async ({ browser }) => {
+  const owner = await openLogin(browser);
+  await signIn(owner, 'Owner');
+  await checkRole(owner, 'Owner');
+  const manager = await openLogin(browser);
+  await signIn(manager, 'Manager');
+  await checkRole(manager, 'Manager');
+  await button(await menu(manager), 'Team & access').click();
+  await expect(inside(manager, 'Link verified phone')).toBeVisible();
+  await expect(inside(manager, 'Pause access')).toHaveCount(0);
+
+  const recruit = await openLogin(browser, true);
+  await signIn(recruit, 'Unlinked');
+  await denied(recruit);
+  await button(await menu(owner), 'Team & access').click();
+  await inside(owner, 'Link verified phone').click();
+  await owner.getByLabel('Role', { exact: true }).selectOption('ATTENDANT');
+  await owner.getByLabel('Full name').fill('Fixture New Attendant');
+  await owner.getByLabel('Phone number').fill(phone('Unlinked'));
+  owner.once('dialog', (dialog) => dialog.accept());
+  await inside(owner, 'Save').click();
+  await expect(inside(owner, 'Link verified phone')).toBeVisible();
+  await button(recruit, 'Check access').click();
+  await checkRole(recruit, 'Attendant');
+  await signOut(recruit);
+
+  await owner.getByLabel('Find a member').fill('Fixture Manager A');
+  const row = owner.getByRole('listitem').filter({ hasText: 'Fixture Manager A' });
+  for (const action of ['Pause access', 'Restore access']) {
+    await button(row, action).click();
+    await button(owner.getByRole('dialog'), action).click();
+    await expect(button(row, action === 'Pause access' ? 'Restore access' : 'Pause access')).toBeVisible();
+    if (action === 'Pause access') {
+      await manager.reload();
+      await denied(manager);
+    } else {
+      await button(manager, 'Check access').click();
+      await checkRole(manager, 'Manager');
+    }
+  }
+  await signOut(owner);
+  // Reuse the signed-out owner's browser with the second supported login method.
+  await button(owner, 'Email').click();
+  await owner.getByLabel('Email address').fill('driver-a@example.test');
+  await owner
+    .getByLabel('Password', { exact: true })
+    .fill(JSON.parse(process.env.BUNK_FIXTURE_PASSWORDS!)[identities.Driver]);
+  await button(owner, 'Sign in').click();
+  await checkRole(owner, 'Driver');
+  await expect(owner.locator('main')).not.toContainText('Available credit');
+});
+
+test('connected credit request, partial fill, repayment and verified shift persist across roles', async ({
+  browser,
+}) => {
+  // The preceding HTTP simulation left P1 closed at 29.717 L, at ₹106/L,
+  // and the customer with ₹25,000 available and no debt.
+  const attendant = await openLogin(browser);
+  await signIn(attendant, 'Attendant');
+  await checkRole(attendant, 'Attendant');
+  await inside(attendant, 'Open shift').click();
+  await inside(attendant, 'Check in').click();
+  await expect(inside(attendant, 'Check out')).toBeVisible();
+  await inside(attendant, 'Start shift').click();
+  await attendant.getByLabel('Nozzle').selectOption('P1');
+  await attendant.getByLabel('Opening meter (L)').fill('29.717');
+  await attendant.getByLabel('Opening cash (₹)').fill('0');
+  await inside(attendant, 'Save').click();
+  await expect(inside(attendant, 'Submit handover')).toBeVisible();
+  await attendant.reload();
+  await expect(inside(attendant, 'Shift handover')).toBeVisible();
+
+  const driver = await openLogin(browser, true);
+  await signIn(driver, 'Driver');
+  await checkRole(driver, 'Driver');
+  await inside(driver, 'Show driver QR').click();
+  // Pass only the issued QR payload through the scanner input. The camera
+  // decoder has separate coverage in the simulated-camera browser suite.
+  const issuance = driver.waitForResponse(
+    (r) =>
+      r.url() === api + '/rest/v1/rpc/bunk' &&
+      r.request().method() === 'POST' &&
+      r.request().postDataJSON().action === 'issue_qr',
+  );
+  await inside(driver, 'Issue new QR').click();
+  const { token } = await (await issuance).json();
+  if (!token) throw Error('The server did not issue a QR');
+  await expect(inside(driver, 'Replace code')).toBeVisible();
+  const scan = async () => {
+    await expect(inside(attendant, 'Use demo driver QR')).toHaveCount(0);
+    await attendant.getByLabel('QR code from scanner').fill(token);
+    await inside(attendant, 'Look up account').click();
+  };
+  await inside(attendant, 'New sale').click();
+  await attendant.getByLabel('Payment method').selectOption('CREDIT');
+  await scan();
+  await inside(attendant, '₹500').click();
+  const plate = attendant.getByLabel('Vehicle number');
+  await plate.fill('X');
+  await expect(inside(attendant, 'Request approval')).toBeDisabled();
+  await plate.fill('AP 16 AB 9876');
+  await inside(attendant, 'Request approval').click();
+  await expect(attendant.locator('main')).toContainText('Awaiting approval');
+  await expect(inside(attendant, 'Approve ₹500')).toHaveCount(0);
+
+  const customer = await openLogin(browser, true);
+  await signIn(customer, 'Customer');
+  await checkRole(customer, 'Customer');
+  await customer.getByRole('button', { name: /Review fuel request.*AP 16 AB 9876/ }).click();
+  await inside(customer, 'Approve ₹500').click();
+  await expect(customer.locator('main')).toContainText('₹24,500');
+  await inside(attendant, 'Refresh').click();
+  await inside(attendant, 'Start dispensing').click();
+  await inside(attendant, '4').click();
+  attendant.once('dialog', (dialog) => dialog.accept());
+  await inside(attendant, 'Create bill for ₹424').click();
+  await expect(attendant.getByRole('heading', { name: 'Fuel receipt' })).toBeVisible();
+  await expect(attendant.locator('main')).toContainText('₹76');
+  await customer.reload();
+  await expect(customer.locator('main')).toContainText('₹24,576');
+  await driver.reload();
+  await expect(driver.getByRole('button', { name: /AP 16 AB 9876.*Billed/ })).toBeVisible();
+  await expect(driver.locator('main')).not.toContainText('Available credit');
+
+  await inside(attendant, 'Done').click();
+  await inside(attendant, 'Collect payment').click();
+  await scan();
+  const principal = attendant.getByLabel('Principal paid (₹)');
+  await principal.fill('425');
+  await expect(inside(attendant, 'Save')).toBeDisabled();
+  await expect(attendant.locator('main').getByRole('alert')).toContainText('outstanding balance of ₹424');
+  await principal.fill('100');
+  attendant.once('dialog', (dialog) => dialog.accept());
+  await inside(attendant, 'Save').click();
+  await expect(attendant.getByRole('heading', { name: 'Payment receipt' })).toBeVisible();
+  await customer.reload();
+  await expect(customer.locator('main')).toContainText('₹24,676');
+  await expect(customer.locator('main')).toContainText('₹324 principal');
+
+  await inside(attendant, 'Done').click();
+  await inside(attendant, 'Shift handover').click();
+  await inside(attendant, 'Submit handover').click();
+  await attendant.getByLabel('Closing meter (L)').fill('33.717');
+  await attendant.getByLabel('Counted cash (₹)').fill('100');
+  attendant.once('dialog', (dialog) => dialog.accept());
+  await inside(attendant, 'Save').click();
+  await expect(attendant.locator('main')).toContainText('Cash and meter match');
+  await inside(attendant, 'Check out').click();
+  await expect(inside(attendant, 'Check in')).toBeVisible();
+  const manager = await openLogin(browser);
+  await signIn(manager, 'Manager');
+  await button(await menu(manager), 'Shifts').click();
+  manager.once('dialog', (dialog) => dialog.accept());
+  await inside(manager, 'Verify & close').click();
+  await expect(inside(manager, 'Verify & close')).toHaveCount(0);
+  await manager.reload();
+  await button(manager, 'Sales').click();
+  const sale = manager.getByRole('row').filter({ hasText: 'AP 16 AB 9876' });
+  await expect(sale).toHaveCount(1);
+  await expect(sale).toContainText('₹424');
+});

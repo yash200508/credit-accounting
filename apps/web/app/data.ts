@@ -1,5 +1,17 @@
 /** The authenticated bunk RPC uses paise and millilitres, never decimal floats. */
 export type Role = 'OWNER' | 'MANAGER' | 'ATTENDANT' | 'CUSTOMER' | 'DRIVER';
+export type AccessMember = {
+  id: string;
+  name: string;
+  role: Exclude<Role, 'OWNER'>;
+  phoneLast4?: string | null;
+  active: boolean;
+};
+export function stationPhone(value: string): string | null {
+  const digits = value.trim().replace(/[ ()-]/g, '');
+  if (/^\d{10}$/.test(digits)) return '+91' + digits;
+  return /^\+[1-9]\d{7,14}$/.test(digits) ? digits : null;
+}
 export type Payload = Record<string, unknown>;
 export type Method = 'CASH' | 'UPI' | 'BANK' | 'CARD' | 'CREDIT';
 export type Product = {
@@ -127,6 +139,7 @@ export type Shift = Dated & {
   expectedMeter: number | null;
 };
 export type State = {
+  accessMembers?: AccessMember[];
   team?: { id: string; name: string; role: 'OWNER' | 'MANAGER' | 'ATTENDANT' }[];
   timeZone?: string;
   daily?: {

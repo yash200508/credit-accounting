@@ -207,6 +207,16 @@ bool canManage(String role) => {'OWNER', 'MANAGER'}.contains(role);
 bool canBill(String role) => canManage(role) || role == 'ATTENDANT';
 bool canPresent(String role) => role == 'CUSTOMER' || role == 'DRIVER';
 
+String? stationPhone(String input) {
+  final raw = input.trim().replaceAll(RegExp(r'[ ()-]'), '');
+  if (RegExp(r'^\d{10}$').hasMatch(raw)) return '+91$raw';
+  return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(raw) ? raw : null;
+}
+
+class StationAccessChanged implements Exception {
+  const StationAccessChanged();
+}
+
 String fuelName(String name, bool te) => te
     ? switch (name.trim().toUpperCase()) {
         'PETROL' || 'GASOLINE' => 'పెట్రోల్',
@@ -230,12 +240,37 @@ String paymentName(String method, bool te) => te
 /// Keep the original idempotency key through a network retry, even if the
 /// first call timed out after committing. Never add client-supplied roles.
 class BunkApi {
-  BunkApi(this._endpoint, {this.demo = false, this.notifications, this.proofs});
+  BunkApi(
+    this._endpoint, {
+    this.userId,
+    this.demo = false,
+    this.notifications,
+    this.proofs,
+  });
+  final String? userId;
   final ProofStore? proofs;
   final bool demo;
   final Endpoint? notifications;
   final Endpoint _endpoint;
   String? _station;
+  int _scope = 0;
+  void releaseStation() {
+    _scope++;
+    _station = null;
+  }
+
+  /// This read has no command key, grants no permissions and carries no ledger data.
+  Future<void> checkAccess(String role) async {
+    final station = _station;
+    if (station == null || userId == null) throw const StationAccessChanged();
+    final current = await _endpoint('access', {'stationId': station});
+    if (current['stationId'] != station ||
+        current['userId'] != userId ||
+        current['role'] != role) {
+      throw const StationAccessChanged();
+    }
+  }
+
   final _keys = <String, String>{};
   Future<Uint8List?> proof(
     String stationId,
@@ -261,13 +296,19 @@ class BunkApi {
   }
 
   Future<Json> read({String? station, String? before}) async {
+    final target = station ?? _station;
+    final scope = _scope;
     final result = await _endpoint('state', {
-      if (station != null || _station != null) 'stationId': station ?? _station,
+      'stationId': ?target,
       'before': ?before,
     });
-    if (result['stationId'] is! String ||
+    if (scope != _scope ||
+        result['stationId'] is! String ||
+        (target != null && target != result['stationId']) ||
+        (userId != null && result['userId'] != userId) ||
+        result['role'] is! String ||
         !(canBill(result['role']) || canPresent(result['role']))) {
-      throw const FormatException('No station access');
+      throw const StationAccessChanged();
     }
     _station = result['stationId'];
     return result;
@@ -275,6 +316,7 @@ class BunkApi {
 
   Future<Json> run(String action, Json payload) async {
     if (_station == null) throw StateError('No station selected');
+    final scope = _scope;
     final args = {...payload, 'stationId': _station};
     checkVehicle(action, args);
     final fingerprint = jsonEncode([action, args]);
@@ -285,6 +327,7 @@ class BunkApi {
     }
     final res = await _endpoint(action, args);
     _keys.remove(fingerprint);
+    if (scope != _scope) throw const StationAccessChanged();
     return res;
   }
 }

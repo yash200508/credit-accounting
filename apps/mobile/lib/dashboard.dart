@@ -17,11 +17,13 @@ class Dashboard extends StatefulWidget {
     required this.te,
     required this.language,
     required this.signOut,
+    this.locked,
     this.web,
     this.now = DateTime.now,
   });
   final DateTime Function() now;
   final BunkApi api;
+  final ValueNotifier<bool>? locked;
   final bool te;
   final Widget language;
   final Widget? web;
@@ -34,12 +36,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Json data = {};
   final push = DevicePush();
   bool busy = true, stale = false, refreshing = false;
+  bool accessDenied = false;
+  int accessEpoch = 0;
+  String? retryStation;
   String tab = 'home';
   String? qrToken;
-  Timer? poll, expiryTimer;
+  Timer? poll, expiryTimer, accessTimer;
   bool visible = true;
   int ticks = 0;
   String search = '';
+  String accessSearch = '';
   ColorScheme get colors => Theme.of(context).colorScheme;
   void go(String page) {
     if (mounted) setState(() => tab = page);
@@ -95,6 +101,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     reload();
+    // Check even on secondary routes (receipt, open form, QR, scanner).
+    if (widget.api.userId != null) {
+      accessTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (mounted && visible && !busy && !refreshing && !stale) {
+          unawaited(verifyAccess());
+        }
+      });
+    }
     poll = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted ||
           busy ||
@@ -148,6 +162,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void dispose() {
     push.dispose();
     poll?.cancel();
+    accessTimer?.cancel();
     expiryTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -156,30 +171,89 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     visible = state == AppLifecycleState.resumed;
-    if (visible && !busy) reload();
+    if (widget.api.userId == null) {
+      if (visible && !busy) reload();
+      return;
+    }
+    if (!visible) {
+      widget.locked?.value = true;
+    } else if (data.isEmpty) {
+      widget.locked?.value = false;
+    } else {
+      unawaited(verifyAccess(resumed: true));
+    }
+  }
+
+  Future<void> verifyAccess({bool resumed = false}) async {
+    final epoch = ++accessEpoch;
+    try {
+      await widget.api.checkAccess(role);
+      if (!mounted || epoch != accessEpoch) return;
+      if (resumed && !busy && !refreshing) await reload(silent: true);
+    } catch (error) {
+      if (mounted && epoch == accessEpoch) clearStation(error);
+    } finally {
+      if (mounted && visible && resumed) widget.locked?.value = false;
+    }
+  }
+
+  void clearStation(Object error) {
+    accessEpoch++;
+    widget.api.releaseStation();
+    if (data.isNotEmpty) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      ScaffoldMessenger.of(context).clearSnackBars();
+    }
+    expiryTimer?.cancel();
+    setState(() {
+      accessDenied =
+          error is StationAccessChanged ||
+          error is PostgrestException &&
+              const {
+                'BUNK_NO_ACCESS',
+                'BUNK_AUTH_REQUIRED',
+              }.contains(error.message);
+      // A revoked station must not pin a user who can still access another one.
+      if (accessDenied) retryStation = null;
+      data = {};
+      stale = true;
+      tab = 'home';
+      qrToken = null;
+      search = accessSearch = '';
+    });
   }
 
   Future<void> reload({String? station, bool silent = false}) async {
     if (refreshing || !mounted) return;
+    accessEpoch++;
+    if (station != null && station != data['stationId']) {
+      widget.api.releaseStation();
+      data = {};
+      qrToken = null;
+    }
+    retryStation = station ?? retryStation;
     setState(() {
       busy = !silent;
       refreshing = true;
     });
     try {
-      final next = await widget.api.read(station: station);
+      final next = await widget.api.read(station: retryStation);
       if (!mounted) return;
       if (role != next['role'] || data['stationId'] != next['stationId']) {
+        if (data.isNotEmpty) Navigator.of(context).popUntil((r) => r.isFirst);
         tab = 'home';
         qrToken = null;
-        search = '';
+        search = accessSearch = '';
       }
+      retryStation = next['stationId'];
       data = next;
       scheduleExpiry();
       watchPush();
       stale = false;
-    } catch (_) {
-      data = {};
-      stale = true;
+      accessDenied = false;
+    } catch (error) {
+      debugPrint('reload failed: $error');
+      if (mounted) clearStation(error);
     } finally {
       if (mounted) {
         setState(() {
@@ -198,7 +272,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Future<Json?> run(String action, Json payload) async {
-    if (busy || stale || !mounted) return null;
+    if (busy || stale || !mounted || widget.locked?.value == true) return null;
     if (const {'decide', 'start_fill', 'cancel_fill'}.contains(action)) {
       final current = items(
         'requests',
@@ -230,12 +304,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       return null;
     }
     setState(() => busy = true);
+    final previousRole = role;
     try {
       final result = await widget.api.run(action, payload);
       if (!mounted) return null;
       if (action != 'lookup') {
         if (action != 'issue_qr') toast(t('Saved', 'నమోదు అయింది'));
         await reload();
+        if (!mounted || stale || previousRole != role) return null;
       }
       return result;
     } on RepaymentIssue {
@@ -245,6 +321,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       await reload();
       rethrow;
     } on PostgrestException catch (e) {
+      if (!mounted) return null;
+      if (const {'BUNK_NO_ACCESS', 'BUNK_AUTH_REQUIRED'}.contains(e.message)) {
+        clearStation(e);
+        return null;
+      }
       if (action == 'entry' &&
           payload['kind'] == 'SUPPLIER_PAYMENT' &&
           e.message == 'BUNK_SUPPLIER_OVERPAYMENT') {
@@ -268,12 +349,38 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final code = RegExp(r'^BUNK_[A-Z_]+$').hasMatch(e.message)
           ? e.message
           : '';
-      toast(
-        code == 'BUNK_VEHICLE_INVALID'
-            ? vehicleHint(te)
-            : '${t("Request declined. Check the details.", "వివరాలు తనిఖీ చేయండి.")} $code',
-      );
+      toast(switch (code) {
+        'BUNK_VEHICLE_INVALID' => vehicleHint(te),
+        'BUNK_ACCESS_BUSY' => t(
+          'Finish the open shift or active fill before pausing access.',
+          'ప్రవేశం నిలిపే ముందు తెరిచిన షిఫ్ట్ లేదా ఇంధనం నింపడం పూర్తి చేయండి.',
+        ),
+        'BUNK_ACCESS_UNAVAILABLE' || 'BUNK_FORBIDDEN' => t(
+          'Access can’t be changed for this member.',
+          'ఈ సభ్యుడి అనుమతి మార్చలేరు.',
+        ),
+        'BUNK_PHONE_NOT_VERIFIED' => t(
+          'Ask this user to verify their phone first.',
+          'ముందుగా ఈ ఫోన్ నంబర్‌ను ధృవీకరించమని అడగండి.',
+        ),
+        'BUNK_EXISTING_MEMBERSHIP' => t(
+          'This phone is already linked. Ask the owner to check station access.',
+          'ఈ నంబర్ ఇప్పటికే జత అయింది. అనుమతిని తనిఖీ చేయమని యజమానిని అడగండి.',
+        ),
+        'BUNK_LINK_UNAVAILABLE' => t(
+          'Check the role and the phone on the customer or driver record.',
+          'పాత్రతో పాటు ఖాతాదారు లేదా డ్రైవర్ ఫోన్ నంబర్‌ను తనిఖీ చేయండి.',
+        ),
+        'BUNK_MANAGER_LIMIT' => t(
+          'This credit limit exceeds the manager’s allowance.',
+          'ఈ అరువు పరిమితి మేనేజర్ అనుమతిని మించిపోయింది.',
+        ),
+        _ =>
+          '${t("Request declined. Check the details.", "వివరాలు తనిఖీ చేయండి.")} $code',
+      });
       await reload();
+    } on StationAccessChanged catch (error) {
+      if (mounted) clearStation(error);
     } catch (e) {
       if (e is FormatException && e.message == 'BUNK_VEHICLE_INVALID') {
         toast(vehicleHint(te));
@@ -318,7 +425,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<void> signOut() async {
     ScaffoldMessenger.of(context).clearSnackBars();
-    setState(() => busy = true);
+    accessEpoch++;
+    widget.api.releaseStation();
+    setState(() {
+      busy = true;
+      data = {};
+      qrToken = null;
+    });
     try {
       if (!widget.api.demo) {
         try {
@@ -327,6 +440,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       }
       await widget.signOut();
     } catch (_) {
+      if (mounted) setState(() => stale = true);
       toast(t('Sign-out failed', 'నిష్క్రమించలేకపోయాము'));
     } finally {
       if (mounted) setState(() => busy = false);
@@ -343,7 +457,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ('accounts', Icons.people_outline, t('Accounts', 'ఖాతాలు')),
       if (staff) ('shifts', Icons.schedule_outlined, t('Shifts', 'షిఫ్ట్‌లు')),
     ];
-    final index = tabs.indexWhere((r) => r.$1 == tab);
+    final index = tabs.indexWhere(
+      (r) => r.$1 == (tab == 'access' ? 'accounts' : tab),
+    );
     final stationCount = items('stations').length;
     final name = (data['name'] as String?) ?? 'Bunkwise';
     final initial = name
@@ -360,7 +476,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         title: data.isEmpty
             ? const Brand()
             : InkWell(
-                onTap: stationCount <= 1 ? null : chooseStation,
+                onTap: stationCount <= 1 || busy || refreshing
+                    ? null
+                    : chooseStation,
                 child: Row(
                   children: [
                     if (MediaQuery.sizeOf(context).width >= 380) ...[
@@ -417,6 +535,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 messaging();
               } else if (s == 'station') {
                 chooseStation();
+              } else if (s == 'access' && role == 'OWNER') {
+                go('access');
               } else if (s == 'logout') {
                 signOut();
               }
@@ -431,6 +551,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 PopupMenuItem(
                   value: 'station',
                   child: Text(t('Switch station', 'స్టేషన్ మార్చండి')),
+                ),
+              if (role == 'OWNER' && data['accessMembers'] is List)
+                PopupMenuItem(
+                  value: 'access',
+                  child: Text(t('Station access', 'స్టేషన్ అనుమతులు')),
                 ),
               if (data.isNotEmpty && widget.api.notifications != null)
                 PopupMenuItem(
@@ -458,21 +583,40 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             if (stale)
               Expanded(
                 child: Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          t(
-                            'Cannot load your station. Check your connection or ask the manager to link your account.',
-                            'స్టేషన్ వివరాలు అందలేదు. ఇంటర్నెట్ లేదా ఖాతా అనుమతులను తనిఖీ చేయండి.',
+                        if (accessDenied) ...[
+                          Text(
+                            t('Station access needed', 'స్టేషన్ అనుమతి అవసరం'),
+                            style: Theme.of(context).textTheme.titleLarge,
                           ),
-                        ),
+                          gap,
+                          Text(
+                            t(
+                              'You’re signed in. Ask your station owner to link your account or restore access, then try again.',
+                              'మీరు లాగిన్ అయ్యారు. మీ ఖాతాను జత చేయమని లేదా అనుమతి పునరుద్ధరించమని యజమానిని అడిగి మళ్లీ ప్రయత్నించండి.',
+                            ),
+                          ),
+                        ] else
+                          Text(
+                            t(
+                              'Cannot load your station. Check your connection and try again.',
+                              'స్టేషన్ వివరాలు అందలేదు. ఇంటర్నెట్ తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+                            ),
+                          ),
+                        gap,
                         FilledButton(
                           onPressed: busy ? null : reload,
                           child: Text(t('Retry', 'మళ్లీ ప్రయత్నించండి')),
                         ),
+                        if (!widget.api.demo)
+                          TextButton(
+                            onPressed: busy ? null : signOut,
+                            child: Text(t('Sign out', 'నిష్క్రమించండి')),
+                          ),
                       ],
                     ),
                   ),
@@ -496,6 +640,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                             'fills' => fills(),
                             'history' => history(),
                             'shifts' => shifts(),
+                            'access' when role == 'OWNER' => access(),
                             _ => accounts(),
                           },
                         ),
@@ -1167,8 +1312,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             () => addPerson(null),
             primary: true,
           ),
+          if (!widget.api.demo) action(t('Link user', 'యూజర్ జతచేయండి'), link),
           if (role == 'OWNER') ...[
-            action(t('Link user', 'యూజర్ జతచేయండి'), link),
+            if (data['accessMembers'] is List)
+              action(
+                t('Station access', 'స్టేషన్ అనుమతులు'),
+                () => go('access'),
+              ),
             action(
               t('Manager limit', 'మేనేజర్ పరిమితి'),
               () => submitForm(
@@ -1210,6 +1360,72 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
     ],
   ];
+  String memberDetail(Json member) => [
+    roleText(member['role']),
+    if (member['phoneLast4'] != null) "•••• ${member['phoneLast4']}",
+  ].join(' · ');
+
+  List<Widget> access() {
+    final members = items('accessMembers').where(
+      (m) =>
+          m['id'] != data['userId'] &&
+          m['active'] is bool &&
+          const {
+            'MANAGER',
+            'ATTENDANT',
+            'CUSTOMER',
+            'DRIVER',
+          }.contains(m['role']) &&
+          "${m['name']} ${memberDetail(m)}".toLowerCase().contains(
+            accessSearch,
+          ),
+    );
+    return [
+      label(t('Station access', 'స్టేషన్ అనుమతులు')),
+      Text(
+        t(
+          'Manage who can use this station. Pausing access keeps their records and balances.',
+          'ఈ స్టేషన్‌కు ఎవరు ప్రవేశించాలో నిర్ణయించండి. అనుమతి నిలిపినా రికార్డులు, బాకీలు అలాగే ఉంటాయి.',
+        ),
+      ),
+      gap,
+      if (!widget.api.demo)
+        action(t('Link user', 'యూజర్ జతచేయండి'), link, primary: true),
+      gap,
+      TextFormField(
+        initialValue: accessSearch,
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search),
+          labelText: t(
+            'Name, role or last 4 digits',
+            'పేరు, పాత్ర లేదా చివరి 4 అంకెలు',
+          ),
+        ),
+        onChanged: (v) => setState(() => accessSearch = v.trim().toLowerCase()),
+      ),
+      gap,
+      if (members.isEmpty)
+        Text(t('No matching members', 'సరిపోలే సభ్యులు లేరు')),
+      for (final member in members)
+        card(
+          member['name'],
+          "${memberDetail(member)}\n${member['active'] ? t('Active', 'అనుమతి ఉంది') : t('Paused', 'అనుమతి నిలిపివేశారు')}",
+          actions: [
+            action(
+              member['active']
+                  ? t('Pause access', 'అనుమతి నిలిపివేయండి')
+                  : t('Restore access', 'అనుమతి పునరుద్ధరించండి'),
+              () => setMemberAccess(member),
+            ),
+          ],
+        ),
+      TextButton(
+        onPressed: () => go('accounts'),
+        child: Text(t('Back to accounts', 'ఖాతాలకు తిరిగి వెళ్లండి')),
+      ),
+    ];
+  }
+
   Widget handover(Json s) {
     final cash = s['cash'] - s['expectedCash'];
     final meter = s['closing'] - s['expectedMeter'];

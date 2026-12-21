@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { type Customer, type Payload, decimal, scaled, litres, money } from './data';
+import { type Customer, type Payload, decimal, scaled, litres, money, stationPhone } from './data';
 import {
   useApp,
   PageTitle,
@@ -339,7 +339,9 @@ export function BookForm() {
   const [paid, setPaid] = useState({ principal: '', interest: '0', amount: '', label: id ?? '' });
   function paymentError(values: Payload): string {
     if (action === 'SUPPLIER_PAYMENT') {
-      const name = String(values.label || '').trim().toLowerCase();
+      const name = String(values.label || '')
+        .trim()
+        .toLowerCase();
       const balance = s.suppliers?.find((supplier) => supplier.name.toLowerCase() === name)?.due;
       const amount = Number(values.amount);
       if (balance != null && amount > balance)
@@ -349,10 +351,10 @@ export function BookForm() {
         );
     }
     if (!pay || values.principal == null || values.interest == null) return '';
-    const principal = Number(values.principal), interest = Number(values.interest);
+    const principal = Number(values.principal),
+      interest = Number(values.interest);
     const total = principal + interest;
-    if (total <= 0)
-      return t('Enter a payment greater than ₹0.', '₹0 కంటే ఎక్కువ చెల్లింపు నమోదు చేయండి.');
+    if (total <= 0) return t('Enter a payment greater than ₹0.', '₹0 కంటే ఎక్కువ చెల్లింపు నమోదు చేయండి.');
     if (!due) return '';
     const outstanding = due.principal + due.interest;
     if (total > outstanding)
@@ -403,7 +405,7 @@ export function BookForm() {
         data-scale={digits}
         defaultValue={v == null ? '' : decimal(v, digits)}
         {...((pay && (key === 'principal' || key === 'interest')) ||
-          (action === 'SUPPLIER_PAYMENT' && key === 'amount')
+        (action === 'SUPPLIER_PAYMENT' && key === 'amount')
           ? {
               'aria-describedby': problem ? 'payment-error' : undefined,
               onChange: (event) => setPaid({ ...paid, [key]: event.target.value }),
@@ -448,10 +450,16 @@ export function BookForm() {
       }
       if (!value) continue;
       const n = field.dataset.scale;
-      const data = n == null ? value : scaled(value, Number(n));
+      const data =
+        field.name === 'phone' ? stationPhone(value) : n == null ? value : scaled(value, Number(n));
       if (data == null) {
         field.focus();
-        toast(t('Enter a valid amount or quantity.', 'సరైన మొత్తం లేదా పరిమాణం నమోదు చేయండి.'), true);
+        toast(
+          field.name === 'phone'
+            ? t('Enter 10 digits or include the country code with +.', '10 అంకెలు లేదా +తో దేశం కోడ్ నమోదు చేయండి.')
+            : t('Enter a valid amount or quantity.', 'సరైన మొత్తం లేదా పరిమాణం నమోదు చేయండి.'),
+          true,
+        );
         return;
       }
       payload[field.name] = data;
@@ -471,7 +479,7 @@ export function BookForm() {
         : Number(payload.amount ?? payload.cash);
       const details =
         action === 'link'
-          ? [label(t, role), payload.phone]
+          ? [s.station, label(t, role), payload.name, payload.phone]
           : action === 'PURCHASE'
             ? [payload.label, litres(Number(payload.volume)), money(amount)]
             : action === 'close_shift'
@@ -642,7 +650,11 @@ export function BookForm() {
                 maxLength={200}
                 required
                 defaultValue={action === 'SUPPLIER_PAYMENT' ? id : ''}
-                onChange={action === 'SUPPLIER_PAYMENT' ? (e) => setPaid({ ...paid, label: e.target.value }) : undefined}
+                onChange={
+                  action === 'SUPPLIER_PAYMENT'
+                    ? (e) => setPaid({ ...paid, label: e.target.value })
+                    : undefined
+                }
               />
             </label>
             {action !== 'DISPUTE' && input('amount', t('Amount (₹)', 'మొత్తం (₹)'), 2)}

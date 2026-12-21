@@ -112,13 +112,23 @@ Future<Json?> collect(
                               : TextCapitalization.none,
                           autocorrect: field.id != 'vehicle',
                           minLines: 1,
-                          maxLines: field.digits == null ? 2 : 1,
-                          keyboardType: field.digits != null
+                          maxLines: field.digits == null && field.id != 'phone'
+                              ? 2
+                              : 1,
+                          keyboardType: field.id == 'phone'
+                              ? TextInputType.phone
+                              : field.digits != null
                               ? const TextInputType.numberWithOptions(
                                   decimal: true,
                                 )
                               : TextInputType.text,
                           validator: (v) {
+                            if (field.id == 'phone' &&
+                                stationPhone(v ?? '') == null) {
+                              return te
+                                  ? '10 అంకెలు లేదా దేశ కోడ్‌తో ఫోన్ నంబర్ నమోదు చేయండి.'
+                                  : 'Enter a 10-digit phone or include the country code.';
+                            }
                             if (field.id == 'vehicle') {
                               return vehicleNumber(
                                         v,
@@ -142,8 +152,9 @@ Future<Json?> collect(
                             }
                             return null;
                           },
-                          onSaved: (v) =>
-                              values[field.id] = field.id == 'vehicle'
+                          onSaved: (v) => values[field.id] = field.id == 'phone'
+                              ? stationPhone(v!)
+                              : field.id == 'vehicle'
                               ? vehicleNumber(v, optional: !field.required)
                               : field.digits == null
                               ? v!.trim()

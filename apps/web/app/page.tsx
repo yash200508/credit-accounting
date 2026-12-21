@@ -54,6 +54,12 @@ const pages = {
   payments: Payments,
 };
 type Feed = 'bills' | 'entries' | 'shifts';
+
+function denied(error: unknown) {
+  const e = error as { code?: string; message?: string };
+  return /BUNK_NO_ACCESS|BUNK_AUTH_REQUIRED|JWT expired|PGRST30[123]/i.test([e?.code, e?.message].join(' '));
+}
+
 export default function Station() {
   const [lang, setLang] = useState<Lang>('en'),
     [mode, setMode] = useState<Mode>('system'),
@@ -64,6 +70,7 @@ export default function Station() {
   const s = snapshot && expireRequests(snapshot);
   const [ready, init] = useState(false),
     [signed, login] = useState(false),
+    [leaving, signingOut] = useState(false),
     [busy, working] = useState(false);
   const [notice, notify] = useState({ msg: '', bad: false }),
     [qr, setQr] = useState(''),
@@ -71,6 +78,8 @@ export default function Station() {
   const demo = useRef<Demo | null>(null),
     client = useRef<SupabaseClient | null>(null),
     station = useRef(''),
+    currentRole = useRef<Role | null>(null),
+    generation = useRef(0),
     seq = useRef(0),
     lock = useRef(false),
     keys = useRef(new Map<string, string>());
@@ -107,15 +116,14 @@ export default function Station() {
           url &&
           key?.startsWith('sb_publishable_') &&
           URL.canParse(url) &&
-          (new URL(url).protocol === 'https:' || ['localhost', '127.0.0.1'].includes(new URL(url).hostname))
+          (new URL(url).protocol === 'https:' ||
+            (new URL(url).protocol === 'http:' && ['localhost', '127.0.0.1'].includes(new URL(url).hostname)))
         ) {
           const api = (client.current = createClient(url, key, { auth: { detectSessionInUrl: false } }));
           const { data } = api.auth.onAuthStateChange((event, session) => {
             if (!active) return;
-            if (
-              event === 'SIGNED_OUT' ||
-              (session?.user.id && user.current && session.user.id !== user.current)
-            ) {
+            const changed = !!user.current && session?.user.id !== user.current;
+            if (event === 'SIGNED_OUT' || changed) {
               reset();
               login(false);
             }
@@ -128,7 +136,11 @@ export default function Station() {
       if (active) init(true);
     }
     void connect();
-    if (process.env.NODE_ENV === 'production' && location.protocol !== 'file:' && 'serviceWorker' in navigator)
+    if (
+      process.env.NODE_ENV === 'production' &&
+      location.protocol !== 'file:' &&
+      'serviceWorker' in navigator
+    )
       void navigator.serviceWorker.register('/sw.js').catch(() => {});
     return () => {
       active = false;
@@ -157,8 +169,11 @@ export default function Station() {
   }
   function reset() {
     seq.current++;
+    generation.current++;
     station.current = '';
+    currentRole.current = null;
     keys.current.clear();
+    moreFlags.current.clear();
     setQr('');
     routeTo([initial]);
     update(null);
@@ -172,24 +187,33 @@ export default function Station() {
     if (error) throw error;
     return data;
   }, []);
+  function failure(e: unknown, amount?: number) {
+    if (denied(e)) reset();
+    toast(message(e, tr(lng.current), amount), true);
+  }
   const refresh = useCallback(
     async (quiet = false) => {
       const current = ++seq.current;
       try {
         const next = (await call('state', station.current ? { stationId: station.current } : {})) as State;
         if (current !== seq.current) return;
-        if (!next.stationId || !roles.includes(next.role)) throw Error('BUNK_NO_ACCESS');
+        if (
+          !next?.stationId ||
+          !roles.includes(next.role) ||
+          (!demoMode && (!user.current || user.current !== next.userId)) ||
+          (station.current && next.stationId !== station.current)
+        )
+          throw Error('BUNK_NO_ACCESS');
+        if (currentRole.current && currentRole.current !== next.role) reset();
         station.current = next.stationId;
+        currentRole.current = next.role;
         moreFlags.current = new Set(
           (['bills', 'entries', 'shifts'] as Feed[]).filter((k) => next[k].length >= 300),
         );
         update(expireRequests(next));
         if (!quiet) toast('');
       } catch (e) {
-        if (current === seq.current) {
-          if (/BUNK_NO_ACCESS|JWT expired/.test(String((e as Error)?.message))) reset();
-          toast(message(e, tr(lng.current)), true);
-        }
+        if (current === seq.current) failure(e);
       }
     },
     [call],
@@ -197,6 +221,45 @@ export default function Station() {
   useEffect(() => {
     if (signed) void refresh();
   }, [signed, refresh]);
+  // One small identity check per visible workstation, independent of the
+  // potentially large history feed. Every write is re-authorized by the RPC.
+  useEffect(() => {
+    if (!signed || demoMode || !snapshot) return;
+    let active = true,
+      checking = false;
+    const check = async () => {
+      if (checking || document.hidden || !navigator.onLine || lock.current) return;
+      checking = true;
+      const version = generation.current;
+      try {
+        const identity = await call('access', { stationId: snapshot.stationId });
+        if (!active || generation.current !== version) return;
+        if (
+          identity?.userId !== snapshot.userId ||
+          identity?.stationId !== snapshot.stationId ||
+          identity?.role !== snapshot.role
+        ) {
+          reset();
+          void refresh();
+        }
+      } catch (error) {
+        if (active && generation.current === version && denied(error)) failure(error);
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = setInterval(check, 30000);
+    window.addEventListener('online', check);
+    window.addEventListener('pageshow', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener('online', check);
+      window.removeEventListener('pageshow', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [signed, snapshot?.stationId, snapshot?.userId, snapshot?.role, call, refresh]);
   useEffect(() => {
     if (!snapshot) return;
     const nearest = Math.min(...snapshot.requests.map(approvalDeadline));
@@ -265,6 +328,7 @@ export default function Station() {
     working(true);
     toast('');
     const who = s.userId,
+      sessionVersion = generation.current,
       st = s.stationId;
     const payload: Payload = { ...p, stationId: st },
       fingerprint = JSON.stringify([who, a, payload]);
@@ -275,17 +339,18 @@ export default function Station() {
     }
     try {
       const result = await call(a, payload);
+      if (sessionVersion !== generation.current || st !== station.current) return null;
       keys.current.delete(fingerprint);
-      if (st !== station.current) return null;
       if (a !== 'lookup') {
         toast(t('Saved', 'సేవ్ అయింది'));
         await refresh(true);
       }
-      return result;
+      return sessionVersion === generation.current ? result : null;
     } catch (e) {
+      if (sessionVersion !== generation.current) return null;
       const reason = String((e as Error)?.message);
       const amount = a === 'repay' ? Number(p.principal) + Number(p.interest) : Number(p.amount);
-      toast(message(e, t, amount), true);
+      failure(e, amount);
       if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE|OVERPAYMENT|EXCEEDS_DUE|NOTHING_DUE/.test(reason))
         await refresh(true);
       return null;
@@ -303,12 +368,17 @@ export default function Station() {
     working(true);
     try {
       const page = (await call('state', { stationId: station.current, before: last.at })) as State;
-      if (version === seq.current && s.userId === page.userId && s.role === page.role) {
+      if (
+        version === seq.current &&
+        s.userId === page.userId &&
+        s.role === page.role &&
+        s.stationId === page.stationId
+      ) {
         if (page[kind].length < 300) moreFlags.current.delete(kind);
         update({ ...s, [kind]: [...s[kind], ...page[kind]] });
-      }
+      } else if (version === seq.current) failure(Error('BUNK_NO_ACCESS'));
     } catch (e) {
-      toast(message(e, t), true);
+      if (version === seq.current) failure(e);
     } finally {
       lock.current = false;
       working(false);
@@ -318,17 +388,27 @@ export default function Station() {
     theme = () => setMode(dark ? 'light' : 'dark');
   async function logout() {
     const st = station.current;
+    signingOut(true);
     reset();
     login(false);
     const api = client.current;
-    if (api && st)
-      await api.rpc('bunk_notifications', {
-        action: 'preferences',
-        payload: { stationId: st, clearPush: true },
-      });
-    await api?.auth.signOut({ scope: 'local' });
+    try {
+      if (api && st && navigator.onLine)
+        await api
+          .rpc('bunk_notifications', {
+            action: 'preferences',
+            payload: { stationId: st, clearPush: true },
+          })
+          .abortSignal(AbortSignal.timeout(3500));
+    } finally {
+      try {
+        await api?.auth.signOut({ scope: 'local' });
+      } finally {
+        signingOut(false);
+      }
+    }
   }
-  if (!ready)
+  if (!ready || leaving)
     return (
       <div className="center loading">
         <Brand />
@@ -351,10 +431,28 @@ export default function Station() {
         <Brand />
         {notice.msg && (
           <>
+            <h1>{t('Station access', 'స్టేషన్ అనుమతులు')}</h1>
             <p role="alert">{notice.msg}</p>
-            <button onClick={() => void refresh()}>{t('Retry', 'మళ్ళీ ప్రయత్నించండి')}</button>
+            <button
+              className="primary"
+              onClick={() => {
+                toast('');
+                void refresh();
+              }}
+            >
+              {t('Check access', 'అనుమతి తనిఖీ చేయండి')}
+            </button>
             <button onClick={demoMode ? () => window.location.reload() : logout}>
               {demoMode ? t('Reset demo', 'డెమో రీసెట్') : t('Sign out', 'లాగ్ అవుట్')}
+            </button>
+            <button
+              className="text"
+              onClick={() => {
+                toggleLang();
+                void refresh();
+              }}
+            >
+              {t('తెలుగు', 'English')}
             </button>
           </>
         )}
