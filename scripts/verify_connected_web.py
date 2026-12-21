@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tomllib
 
-from verify_local_station import CONFIG, ROLES, psql, test_password, validate_simulation
+from verify_local_station import CONFIG, ROLES, TEST_PHONE, psql, test_password, validate_simulation
 
 
 GATEWAY = "http://127.0.0.1:54321"
@@ -22,6 +22,7 @@ def public_config(status):
         raise SystemExit("Local publishable key required for the connected client")
     return {
         "NEXT_PUBLIC_DEMO_MODE": "0",
+        "NEXT_PUBLIC_TEST_EMAIL_ONLY": "0",
         "NEXT_PUBLIC_SUPABASE_URL": GATEWAY,
         "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": key,
         "NEXT_PUBLIC_FIREBASE_CONFIG": "",
@@ -32,7 +33,7 @@ def public_config(status):
 def main():
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Only run in the disposable GitHub-hosted CI job")
-    validate_simulation(tomllib.loads(CONFIG.read_text(encoding="utf-8")))
+    otp = validate_simulation(tomllib.loads(CONFIG.read_text(encoding="utf-8")))
     # Only public settings go into the static build. Never pass CLI status to a client.
     settings = public_config(json.load(sys.stdin))
     subprocess.run(["bun", "run", "build"], cwd=WEB, check=True, env={**os.environ, **settings})
@@ -40,7 +41,8 @@ def main():
     # Rotate just the five synthetic accounts and activate the unlinked seventh
     # fixture. These passwords are created after the build and never written to disk.
     passwords = {i: test_password() for i in (*ROLES, 7)}
-    for password in passwords.values():
+    replacement = test_password()
+    for password in (*passwords.values(), otp, replacement):
         print(f"::add-mask::{password}", flush=True)
     values = ",".join(f"('{i}','{password}')" for i, password in passwords.items())
     psql(f"""
@@ -67,7 +69,13 @@ def main():
     """)
     subprocess.run(
         ["bun", "run", "playwright", "test", "--config=playwright.connected.config.ts"],
-        cwd=WEB, check=True, env={**os.environ, "BUNK_FIXTURE_PASSWORDS": json.dumps(passwords)},
+        cwd=WEB, check=True, env={
+            **os.environ,
+            "BUNK_FIXTURE_PASSWORDS": json.dumps(passwords),
+            "BUNK_FIXTURE_PHONE": "+" + TEST_PHONE,
+            "BUNK_FIXTURE_OTP": otp,
+            "BUNK_FIXTURE_REPLACEMENT": replacement,
+        },
     )
 
 

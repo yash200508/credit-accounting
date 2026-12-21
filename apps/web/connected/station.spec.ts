@@ -10,6 +10,10 @@ const inside = (page: Page, name: string) => button(page.locator('main'), name);
 const origin = 'http://127.0.0.1:3194';
 const api = 'http://127.0.0.1:54321';
 
+test.afterEach(async ({ browser }) => {
+  await Promise.all(browser.contexts().map((context) => context.close()));
+});
+
 async function openLogin(browser: Browser, mobile = false) {
   if (process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || !process.env.BUNK_FIXTURE_PASSWORDS)
     throw Error('Requires the disposable connected CI fixtures');
@@ -91,7 +95,7 @@ test('owner links a verified phone, suspends a manager session, and restores it'
   await denied(recruit);
   await button(await menu(owner), 'Team & access').click();
   await inside(owner, 'Link verified phone').click();
-  await owner.getByLabel('Role', { exact: true }).selectOption('ATTENDANT');
+  await owner.getByRole('combobox', { name: 'Role' }).selectOption('ATTENDANT');
   await owner.getByLabel('Full name').fill('Fixture New Attendant');
   await owner.getByLabel('Phone number').fill(phone('Unlinked'));
   owner.once('dialog', (dialog) => dialog.accept());
@@ -235,4 +239,33 @@ test('connected credit request, partial fill, repayment and verified shift persi
   const sale = manager.getByRole('row').filter({ hasText: 'AP 16 AB 9876' });
   await expect(sale).toHaveCount(1);
   await expect(sale).toContainText('₹424');
+});
+
+test('simulated recovery sets a new password and keeps the customer role', async ({ browser }) => {
+  const customer = await openLogin(browser, true);
+  const {
+    BUNK_FIXTURE_PHONE: number,
+    BUNK_FIXTURE_OTP: code,
+    BUNK_FIXTURE_REPLACEMENT: replacement,
+  } = process.env;
+  if (!number || number !== phone('Customer') || !code || !replacement)
+    throw Error('The disposable customer verification fixture is required');
+  await button(customer, 'Forgot password?').click();
+  await customer.getByLabel('Phone number').fill(number);
+  await button(customer, 'Send verification code').click();
+  await customer.getByLabel('Verification code').fill(code);
+  await button(customer, 'Continue').click();
+  const password = customer.getByLabel('Password', { exact: true });
+  await password.fill('weak');
+  await expect(button(customer, 'Continue')).toBeDisabled();
+  await expect(customer.locator('main')).toHaveCount(0);
+  await password.fill(replacement);
+  await button(customer, 'Continue').click();
+  await checkRole(customer, 'Customer');
+  await signOut(customer);
+  await signIn(customer, 'Customer');
+  await expect(customer.getByRole('alert')).toContainText('Check your sign-in details');
+  await password.fill(replacement);
+  await button(customer, 'Sign in').click();
+  await checkRole(customer, 'Customer');
 });
