@@ -61,7 +61,8 @@ async function checkRole(page: Page, role: Exclude<User, 'Unlinked'>) {
 }
 
 async function denied(page: Page) {
-  await expect(page.getByRole('alert')).toContainText('No active station access');
+  // Next.js also mounts an empty role=alert for route announcements.
+  await expect(page.getByRole('alert').filter({ hasText: 'No active station access' })).toBeVisible();
   await expect(button(page, 'Check access')).toBeVisible();
   await expect(button(page, 'Sign out')).toBeVisible();
   await expect(page.locator('main, aside, select.demo')).toHaveCount(0);
@@ -264,7 +265,7 @@ test('simulated recovery sets a new password and keeps the customer role', async
   await checkRole(customer, 'Customer');
   await signOut(customer);
   await signIn(customer, 'Customer');
-  await expect(customer.getByRole('alert')).toContainText('Check your sign-in details');
+  await expect(customer.locator('form').getByRole('alert')).toContainText('Check your sign-in details');
   await password.fill(replacement);
   await button(customer, 'Sign in').click();
   await checkRole(customer, 'Customer');

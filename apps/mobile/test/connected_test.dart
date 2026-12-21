@@ -10,8 +10,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Keep the actual Supabase Dart Auth and PostgREST SDKs. Only HTTP is fake.
 /// The user metadata is intentionally wrong, even for restricted roles.
-class _Fixture {
-  _Fixture(this.role);
+class StationFixture {
+  StationFixture(this.role);
   String role;
   bool assigned = true;
   bool active = true;
@@ -121,7 +121,7 @@ Future<void> tap(WidgetTester t, String label) async {
 
 Future<void> open(
   WidgetTester t,
-  _Fixture site, {
+  StationFixture site, {
   bool login = true,
   bool phone = false,
 }) async {
@@ -150,7 +150,7 @@ void main() {
     testWidgets('Connected $role is selected by the RPC, then signs out', (
       t,
     ) async {
-      final site = _Fixture(role);
+      final site = StationFixture(role);
       final phone = role == 'CUSTOMER';
       await open(t, site, phone: phone);
       expect(
@@ -189,7 +189,7 @@ void main() {
     testWidgets(
       'Phone ${create ? 'first access' : 'recovery'} requires a password before station data',
       (t) async {
-        final site = _Fixture('DRIVER')..assigned = false;
+        final site = StationFixture('DRIVER')..assigned = false;
         await open(t, site, login: false);
         await tap(t, create ? 'First sign-in' : 'Forgot password?');
         await t.enterText(find.byType(TextField).first, '90000 00001');
@@ -216,7 +216,7 @@ void main() {
   testWidgets(
     'A manager can link a verified customer without granting staff access',
     (t) async {
-      final site = _Fixture('MANAGER');
+      final site = StationFixture('MANAGER');
       await open(t, site);
       await tap(t, 'Accounts');
       await tap(t, 'Link user');
@@ -243,7 +243,7 @@ void main() {
   testWidgets(
     'Owner confirms access changes, handles active shift and restores access in Telugu',
     (t) async {
-      final site = _Fixture('OWNER');
+      final site = StationFixture('OWNER');
       await open(t, site);
       await menu(t);
       await tap(t, 'Station access');
@@ -283,7 +283,7 @@ void main() {
   testWidgets(
     'Access checks close forms on suspension and retry without a stale station',
     (t) async {
-      final site = _Fixture('MANAGER');
+      final site = StationFixture('MANAGER');
       await open(t, site);
       await tap(t, 'Accounts');
       await tap(t, 'Add customer');
@@ -311,7 +311,7 @@ void main() {
   testWidgets(
     'Background hides the station and resume checks changes before revealing it',
     (t) async {
-      final site = _Fixture('OWNER');
+      final site = StationFixture('OWNER');
       await open(t, site);
       // The inactive transition is the last rendered frame before pause.
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -332,7 +332,7 @@ void main() {
   testWidgets('Station switch clears old controls and checks the new station', (
     t,
   ) async {
-    final site = _Fixture('OWNER');
+    final site = StationFixture('OWNER');
     await open(t, site);
     await menu(t);
     await tap(t, 'Station access');
@@ -360,7 +360,7 @@ void main() {
   testWidgets('Signing out of OTP setup never requests station data', (
     t,
   ) async {
-    final site = _Fixture('MANAGER');
+    final site = StationFixture('MANAGER');
     await open(t, site, login: false);
     await tap(t, 'First sign-in');
     await t.enterText(find.byType(TextField).first, '90000 00001');

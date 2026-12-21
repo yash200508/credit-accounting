@@ -30,6 +30,8 @@ The public invoker wrapper delegates to a fixed-search-path private function. Al
 | terms | Owner supplies customerId, limit, rateBps, dueDays and graceDays. Rate and grace apply from the next local day. |
 | driver, toggle_driver | Customer or station administrator adds name, phone, customerId and optional transactionLimit and dailyLimit. Toggle uses id and active. |
 | link | Match a confirmed Auth phone to a registered CUSTOMER or DRIVER. Owner can also assign a new MANAGER or ATTENDANT with name, phone and role. Existing memberships are never elevated. |
+| access | Read-only check with stationId and no key. Returns the current userId, role and stationId or BUNK_NO_ACCESS. |
+| set_access | Owner sends the Auth user id as id and a boolean active. The station must have no open shift or active fill for this person. The command records an audit event and replay receipt. |
 | issue_qr, revoke_qr | Customer or driver rotates or revokes their own credential. Only the initial successful issue returns the secret token. Rotate after a lost response. |
 | lookup | Staff supply token without a key. Returns a minimal account projection. |
 | request | Staff supply token, vehicle, productId and amount. |
@@ -44,6 +46,8 @@ The public invoker wrapper delegates to a fixed-search-path private function. Al
 `customerId` in this RPC always denotes a credit account UUID. Digital receipts record manually verified settlements. They do not initiate money transfers. Bills and journal entries are append-only. A day close blocks new posting at that station through local midnight.
 
 ## Local tests and release limits
+
+Only an owner receives `state.accessMembers`, with a user ID, display name, role, active flag and optional last four verified phone digits. Staff changes affect only that station. Customer and driver changes require a single unambiguous organization role at the home station. Other owners, shared or ambiguous assignments and revoked identities cannot be changed here. Pausing removes access on the next database request, even with a valid Auth session. Restoration keeps the same role. A separate driver suspension still applies. An owner pause does not change passwords, delete history or sign out other devices from Auth.
 
 The station state also returns the local time zone. Station admins receive the active team, outstanding supplier balances, and 14 local days of sales, volume, bill counts, collections and repayment counts. These daily aggregates use all station rows independently of feed pagination. Bills include the linked request ID and original approval maximum. Entries include a caller ownership flag for attendance.
 
