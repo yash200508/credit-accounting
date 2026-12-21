@@ -22,11 +22,15 @@ STATION = "a1000000-0000-0000-0000-000000000001"
 ROLES = {1: "OWNER", 3: "MANAGER", 4: "ATTENDANT", 5: "CUSTOMER", 6: "DRIVER"}
 CONFIG = Path("supabase/config.toml")
 TEST_PHONE = "12025550105"
+LOCAL_HOOK = "pg-functions://postgres/public/ci_no_sms"
+PLACEHOLDER = {"enabled": True, "account_sid": "test-only",
+               "message_service_sid": "test-only", "auth_token": "test-only"}
 
 
 def with_test_phones(source):
-    # This disposable checkout has no deployment credentials. Keep global
-    # signups closed and all external SMS providers disabled.
+    # CLI 2.109.1 disables phone login without a provider, even with test_otp.
+    # Supply inert literals, never real credentials. A local SQL hook rejects
+    # any attempted delivery outside the built-in test map.
     prefix, marker, rest = source.partition("[auth.sms]\n")
     sms, next_section, tail = rest.partition("\n[")
     if not marker or not next_section or "test_otp" in tomllib.loads(source)["auth"]["sms"]:
@@ -35,6 +39,13 @@ def with_test_phones(source):
     sms = sms.replace("enable_confirmations = false", "enable_confirmations = true", 1)
     code = secrets.randbelow(900000) + 100000
     updated = prefix + marker + sms + f'\n[auth.sms.test_otp]\n{TEST_PHONE} = "{code}"\n' + next_section + tail
+    prefix, marker, rest = updated.partition("[auth.sms.twilio]\n")
+    _, next_section, tail = rest.partition("\n[")
+    if not marker or not next_section:
+        raise RuntimeError("Expected the default local provider section")
+    dummy = "\n".join(f"{k} = {json.dumps(v)}" for k, v in PLACEHOLDER.items())
+    updated = prefix + marker + dummy + next_section + tail
+    updated += f'\n[auth.hook.send_sms]\nenabled = true\nuri = "{LOCAL_HOOK}"\n'
     validate_simulation(tomllib.loads(updated))
     return updated
 
@@ -44,8 +55,9 @@ def validate_simulation(settings):
     sms = auth["sms"]
     if (settings["project_id"] != DATABASE.removeprefix("supabase_db_")
             or auth["enable_signup"] or not sms["enable_signup"] or not sms["enable_confirmations"]
-            or any(isinstance(v, dict) and v.get("enabled") for v in sms.values())
-            or auth.get("hook", {}).get("send_sms", {}).get("enabled")
+            or sms.get("twilio") != PLACEHOLDER
+            or any(isinstance(v, dict) and v.get("enabled") for k, v in sms.items() if k != "twilio")
+            or auth["hook"]["send_sms"] != {"enabled": True, "uri": LOCAL_HOOK}
             or set(sms.get("test_otp", {})) != {TEST_PHONE}):
         raise RuntimeError("Expected a local-only test code with no SMS provider")
     return sms["test_otp"][TEST_PHONE]
@@ -213,6 +225,12 @@ def main():
     password = secrets.token_hex(24)
     # Only activate passwordless, synthetic accounts in the throwaway stack.
     psql(f"""
+      create function public.ci_no_sms(event jsonb) returns jsonb language plpgsql as $$
+      begin
+        raise exception 'Delivery is forbidden in the simulation';
+      end; $$;
+      revoke execute on function public.ci_no_sms(jsonb) from public, anon, authenticated;
+      grant execute on function public.ci_no_sms(jsonb) to supabase_auth_admin;
       update auth.users set encrypted_password=extensions.crypt('{password}',extensions.gen_salt('bf')),
         phone='1202555010' || right(id::text,1), phone_confirmed_at=now(),
         confirmation_token='', recovery_token='', email_change='', email_change_token_new='',
@@ -236,6 +254,16 @@ def main():
     # Exercise recovery for an existing synthetic customer only. The CLI
     # handles this number with its in-memory test code, without sending SMS.
     phone = "+" + TEST_PHONE
+    # Inspect only the synthetic mapping and refuse to request a code unless
+    # the running local Auth service has that same number and test code.
+    mapping = subprocess.check_output(
+        ["docker", "inspect", "--format",
+         '{{range .Config.Env}}{{if eq (index (split . "=") 0) "GOTRUE_SMS_TEST_OTP"}}{{.}}{{end}}{{end}}',
+         DATABASE.replace("_db_", "_auth_")],
+        text=True,
+    )
+    if TEST_PHONE not in mapping or code not in mapping:
+        raise RuntimeError("Missing local simulated phone mapping")
     api("/auth/v1/otp", key, payload={"phone": phone, "create_user": False})
     verified = api("/auth/v1/verify", key, payload={"type": "sms", "phone": phone, "token": code})
     replacement = secrets.token_hex(24)
