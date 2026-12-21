@@ -37,10 +37,10 @@ begin
     'key',gen_random_uuid(),'nozzle','P1','opening',0,'float',0))->>'id')::uuid;
   for i in 1..200 loop
     sale:=st||jsonb_build_object('key',gen_random_uuid(),'productId',product,
-      'vehicle','TEST'||i,'nozzle','P1','volume',5000,'amount',50000);
+      'vehicle','AP16AB'||lpad(i::text,4,'0'),'nozzle','P1','volume',5000,'amount',50000);
     if i<=30 then
       rid:=(public.bunk('request',st||jsonb_build_object('key',gen_random_uuid(),
-        'token',credential,'vehicle','TEST'||i,'productId',product,'amount',30000))->>'id')::uuid;
+        'token',credential,'vehicle','AP16AB'||lpad(i::text,4,'0'),'productId',product,'amount',30000))->>'id')::uuid;
       perform set_config('request.jwt.claim.sub',customer,true);
       perform public.bunk('decide',st||jsonb_build_object('key',gen_random_uuid(),'id',rid,'approve',true));
       perform set_config('request.jwt.claim.sub',attendant,true);

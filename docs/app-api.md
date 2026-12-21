@@ -10,6 +10,14 @@ The owner's first `product` activates station billing. This enforces the station
 
 ## RPC contract
 
+Credit requests require a vehicle number. Walk-in sales can omit the number.
+When present, use a common state plate such as `AP 16 AB 2486` or a BH plate such as
+`24 BH 1234 AA`. The clients and database check syntax, without consulting a registration service.
+Only ASCII letters, digits and internal spaces or hyphens are accepted, up to 32 characters.
+Keep the exact approved spacing and punctuation on the resulting credit bill.
+The database clock governs expiry for pending and approved requests. Dispensing already
+started before the deadline can still be completed.
+
 Call `supabase.rpc('bunk', {action, payload})` as an authenticated user. First call `state` with an empty object. Repeat its `stationId` for subsequent calls. Every write also needs a new UUID `key`. On uncertain network results retry the identical payload with the same key. A successful write returns an identifier when applicable. Refresh state after writes. UUIDs are strings, money is integral INR paise, prices are paise per litre, volume and meter readings are integral millilitres. The interface supports up to 300 recent rows per activity collection. Supply `before` (timestamp) to request older rows. Use the ledger for authoritative totals and reporting.
 
 The public invoker wrapper delegates to a fixed-search-path private function. All methods derive identity, role, active membership and station scope server-side. Only the authenticated API role may invoke the gateway. The gateway returns the station and caller identities, products, accounts, drivers, requests, bills, shifts and entries for the permitted scope. Attendants have no account list and drivers receive no balance.

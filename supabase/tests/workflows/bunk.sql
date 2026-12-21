@@ -23,6 +23,7 @@ declare
   msg jsonb;
   result jsonb;
   state jsonb;
+  invalid text;
 begin
   perform set_config('request.jwt.claim.sub',unrelated,true);
   begin
@@ -59,7 +60,20 @@ begin
   sid:=(public.bunk('open_shift',s||jsonb_build_object('key',gen_random_uuid(),'nozzle','A1','opening',0,'float',0))->>'id')::uuid;
   result:=public.bunk('lookup',s||jsonb_build_object('token',token));
   if (result->>'id')::uuid is distinct from cust then raise exception 'Lookup failed'; end if;
-  qid:=(public.bunk('request',s||jsonb_build_object('key',gen_random_uuid(),'token',token,'vehicle','AA123',
+  foreach invalid in array array['X','00000000','AP16AB123','AP/16/AB/2486','-AP16AB2486',
+                                'AP16AB2486-', 'AP16AB2486'||chr(10), 'AP'||repeat(' ',30)||'16AB2486'] loop
+    begin
+      perform public.bunk('request',s||jsonb_build_object('key',gen_random_uuid(),'token',token,
+        'vehicle',invalid,'productId',pid,'amount',500000));
+      raise exception 'Invalid credit plate accepted: %',invalid;
+    exception when raise_exception then if sqlerrm<>'BUNK_VEHICLE_INVALID' then raise; end if; end;
+  end loop;
+  begin
+    perform public.bunk('sale',s||jsonb_build_object('key',gen_random_uuid(),'method','CASH','vehicle','X',
+      'productId',pid,'amount',5000,'volume',500,'nozzle','A1'));
+    raise exception 'Invalid walk-in plate accepted';
+  exception when raise_exception then if sqlerrm<>'BUNK_VEHICLE_INVALID' then raise; end if; end;
+  qid:=(public.bunk('request',s||jsonb_build_object('key',gen_random_uuid(),'token',token,'vehicle',' ap 16 ab 2486 ',
     'productId',pid,'amount',500000))->>'id')::uuid;
   begin
     perform public.post_fuel_credit_transaction(cust,(s->>'stationId')::uuid,pid,500000,gen_random_uuid());
@@ -75,8 +89,12 @@ begin
   if (state#>>'{customers,0,available}')::bigint is distinct from 2000000 then raise exception 'Reservation failed'; end if;
   perform set_config('request.jwt.claim.sub',attendant,true);
   perform public.bunk('start_fill',s||jsonb_build_object('key',gen_random_uuid(),'id',qid));
-  msg:=s||jsonb_build_object('key',gen_random_uuid(),'requestId',qid,'vehicle','AA123','method','CREDIT',
+  msg:=s||jsonb_build_object('key',gen_random_uuid(),'requestId',qid,'vehicle','AP 16 AB 2486','method','CREDIT',
     'productId',pid,'amount',480000,'volume',48000,'nozzle','A1');
+  begin
+    perform public.bunk('sale',msg||jsonb_build_object('vehicle','AP 16 AB 2487'));
+    raise exception 'Wrong approved vehicle accepted';
+  exception when raise_exception then if sqlerrm<>'BUNK_APPROVAL_REQUIRED' then raise; end if; end;
   result:=public.bunk('sale',msg);
   if public.bunk('sale',msg) is distinct from result then raise exception 'Receipt replay mismatch'; end if;
   begin

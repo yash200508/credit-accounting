@@ -46,13 +46,13 @@ begin
   perform public.bunk_notifications('preferences',st||jsonb_build_object('pushToken',repeat('y',50)));
   prod:=(public.bunk('product',st||jsonb_build_object('key',gen_random_uuid(),'name','Test Diesel',
       'rate',10000,'stock',1000000,'nozzle','D2'))->>'id')::uuid;
-  qid:=(public.bunk('request',st||jsonb_build_object('key',gen_random_uuid(),'token',token,'vehicle','TEST',
+  qid:=(public.bunk('request',st||jsonb_build_object('key',gen_random_uuid(),'token',token,'vehicle','24-BH-1234-AA',
     'productId',prod,'amount',10000))->>'id')::uuid;
   perform set_config('request.jwt.claim.sub',customer,true);
   perform public.bunk('decide',st||jsonb_build_object('key',gen_random_uuid(),'id',qid,'approve',true));
   perform set_config('request.jwt.claim.sub',owner_id,true);
   perform public.bunk('start_fill',st||jsonb_build_object('key',gen_random_uuid(),'id',qid));
-  sale:=st||jsonb_build_object('key',gen_random_uuid(),'requestId',qid,'vehicle','TEST','method','CREDIT',
+  sale:=st||jsonb_build_object('key',gen_random_uuid(),'requestId',qid,'vehicle','24-BH-1234-AA','method','CREDIT',
     'productId',prod,'amount',9900,'volume',990,'nozzle','D2');
   perform public.bunk('sale',sale);
   perform public.bunk('sale',sale);
