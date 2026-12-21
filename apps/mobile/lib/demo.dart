@@ -15,6 +15,7 @@ const demoNames = {
 class DemoStation {
   DemoStation({this.now = DateTime.now});
   final DateTime Function() now;
+  ({String token, String shiftId, DateTime expires})? _collection;
   final _codes = {'DRIVER': 'BUNKWISE-DEMO-${const Uuid().v4()}'};
 
   void _revoke(String role) {
@@ -151,6 +152,85 @@ class DemoStation {
     },
   ];
   final entries = <Json>[];
+  List<Json> get suppliers {
+    final totals = <String, Json>{};
+    for (final row in entries) {
+      final purchase = row['kind'] == 'PURCHASE';
+      if (!purchase && row['kind'] != 'SUPPLIER_PAYMENT') continue;
+      final name = (row['label'] as String).trim();
+      final key = name.toLowerCase();
+      final supplier = totals[key] ??= {'name': name, 'due': 0};
+      supplier['due'] += (purchase ? 1 : -1) * row['amount'];
+    }
+    return totals.values.toList();
+  }
+
+  void _checkEntry(String role, Json v, Json? product) {
+    final label = (v['label'] as String?)?.trim() ?? '';
+    final kind = v['kind'];
+    if (label.length > 200) throw StateError('Invalid label');
+    switch (kind) {
+      case 'PURCHASE':
+      case 'SUPPLIER_PAYMENT':
+      case 'EXPENSE':
+        final amount = v['amount'];
+        if (!canManage(role) ||
+            label.isEmpty ||
+            amount is! int ||
+            amount <= 0) {
+          throw StateError('Invalid entry');
+        }
+        if (kind == 'PURCHASE') {
+          final volume = v['volume'];
+          if (volume is! int || volume <= 0 || product == null) {
+            throw StateError('Invalid quantity or product');
+          }
+          if (volume > freeCapacity(product)) throw SupplierIssue.capacity;
+        } else {
+          if (!const {
+            'CASH',
+            'UPI',
+            'CARD',
+            'BANK',
+          }.contains(v['method'] ?? 'CASH')) {
+            throw StateError('Invalid payment method');
+          }
+          if (kind == 'SUPPLIER_PAYMENT' &&
+              amount > supplierDue(suppliers, label)) {
+            throw SupplierIssue.overpayment;
+          }
+        }
+      case 'CHECK_IN':
+      case 'CHECK_OUT':
+        final last = entries
+            .where(
+              (e) =>
+                  e['staff'] == demoNames[role]!.$3 &&
+                  const {'CHECK_IN', 'CHECK_OUT'}.contains(e['kind']),
+            )
+            .firstOrNull;
+        if (!canBill(role) ||
+            (last?['kind'] == 'CHECK_IN') == (kind == 'CHECK_IN')) {
+          throw StateError('Attendance out of order');
+        }
+      case 'DAY_CLOSE':
+        if (!canManage(role) ||
+            shifts.any((s) => s['status'] != 'CLOSED') ||
+            requests.any(
+              (r) =>
+                  r['status'] == 'DISPENSING' ||
+                  (const {'PENDING', 'APPROVED'}.contains(r['status']) &&
+                      !isExpired(r, now())),
+            )) {
+          throw StateError('Pending shifts or approvals');
+        }
+      case 'DISPUTE':
+        if (label.isEmpty) throw StateError('Description required');
+      default:
+        throw StateError('Unsupported entry');
+    }
+  }
+
   late final requests = <Json>[
     {
       'id': 'pending',
@@ -166,6 +246,7 @@ class DemoStation {
       'at': at(),
       'expires': at(-5),
       'staff': 'Ravi Sharma',
+      'shiftId': 'shift',
     },
   ];
   int seq = 163;
@@ -174,12 +255,75 @@ class DemoStation {
     final admin = canManage(role),
         customer = role == 'CUSTOMER',
         driver = role == 'DRIVER';
-    final id = (seq++).toString().padLeft(4, '0');
     final mine = shifts
         .where((s) => s['staff'] == staff && s['status'] == 'OPEN')
         .firstOrNull;
     final account = accounts.first;
+    // Check the whole allocation before changing any balances, receipts or
+    // counters. A failed entry must leave the sample QR available to correct.
+    Json? payer;
+    if (action == 'repay') {
+      if (!canBill(role)) throw StateError('Payment not permitted');
+      payer = accounts.where((c) => c['id'] == v['customerId']).firstOrNull;
+      if (payer == null) throw StateError('Account unavailable');
+      if (!admin) {
+        final match = _collection;
+        if (match == null ||
+            mine?['id'] != match.shiftId ||
+            payer['id'] != account['id'] ||
+            !match.expires.isAfter(now()) ||
+            !_codes.containsValue(match.token)) {
+          throw StateError('Scan the account QR again');
+        }
+      }
+      final issue = RepaymentIssue.check(payer, v);
+      if (issue != null) throw issue;
+      if (!const {'CASH', 'UPI', 'CARD', 'BANK'}.contains(v['method'])) {
+        throw StateError('Invalid payment method');
+      }
+    }
+    final digital =
+        const {'UPI', 'CARD', 'BANK'}.contains(v['method']) &&
+        (action == 'sale' || action == 'repay');
+    final ref = digital
+        ? (v['reference'] as String?)?.trim().toUpperCase()
+        : null;
+    if (digital &&
+        (ref == null ||
+            ref.isEmpty ||
+            bills
+                .followedBy(entries)
+                .any(
+                  (e) => e['method'] == v['method'] && e['reference'] == ref,
+                ))) {
+      throw StateError('Missing or duplicate payment reference');
+    }
     final p = products.where((p) => p['id'] == v['productId']).firstOrNull;
+    if (action == 'entry') _checkEntry(role, v, p);
+    if (action == 'verify_shift') {
+      final shift = shifts.where((s) => s['id'] == v['id']).firstOrNull;
+      if (!admin ||
+          shift == null ||
+          shift['status'] != 'SUBMITTED' ||
+          role != 'OWNER' &&
+              (shift['cash'] != shift['expectedCash'] ||
+                  shift['closing'] != shift['expectedMeter'])) {
+        throw StateError('Shift unavailable or owner review required');
+      }
+    }
+    if (action == 'close_shift' &&
+        (mine == null ||
+            mine['id'] != v['id'] ||
+            v['closing'] is! int ||
+            v['closing'] < mine['opening'] ||
+            v['cash'] is! int ||
+            v['cash'] < 0 ||
+            requests.any(
+              (r) => r['shiftId'] == mine['id'] && r['status'] == 'DISPENSING',
+            ))) {
+      throw StateError('Shift unavailable or fuel still dispensing');
+    }
+    final id = (seq++).toString().padLeft(4, '0');
     final q = requests
         .where((q) => q['id'] == (v['id'] ?? v['requestId']))
         .firstOrNull;
@@ -193,6 +337,7 @@ class DemoStation {
       ..remove('key')
       ..remove('token')
       ..remove('stationId');
+    if (ref != null) detail['reference'] = ref;
     checkVehicle(action, detail);
     final currentTime = now();
     for (final r in requests) {
@@ -218,7 +363,13 @@ class DemoStation {
                   'demoCustomerToken': _codes['CUSTOMER'],
                 },
                 'managerLimit': managerLimit,
-                'products': products,
+                'products': canBill(role)
+                    ? products
+                    : [
+                        for (final p in products)
+                          {...p, 'stock': null, 'capacity': null},
+                      ],
+                if (admin) 'suppliers': suppliers,
                 'customers': admin
                     ? accounts
                     : customer
@@ -291,7 +442,16 @@ class DemoStation {
           throw StateError('Invalid demo QR');
         }
         final name = fromDriver ? drivers.first['name'] : null;
-        if (action == 'lookup') return {...account, 'driver': name};
+        if (action == 'lookup') {
+          if (role == 'ATTENDANT' && mine != null) {
+            _collection = (
+              token: token,
+              shiftId: mine['id'] as String,
+              expires: now().add(const Duration(minutes: 5)),
+            );
+          }
+          return {...account, 'driver': name};
+        }
         requests.insert(0, {
           ...m,
           ...detail,
@@ -344,9 +504,11 @@ class DemoStation {
         daily['bills']++;
         bills.insert(0, {...m, ...detail, 'rate': q?['rate'] ?? p['rate']});
       case 'repay':
-        final c = accounts.firstWhere((c) => c['id'] == v['customerId']);
+        final c = payer!;
+        if (!admin) _collection = null;
         c['principal'] -= v['principal'];
         c['interest'] -= v['interest'];
+        c['available'] += v['principal'];
         final amt = v['principal'] + v['interest'];
         daily['collections'] += amt;
         daily['repayments']++;
@@ -358,12 +520,28 @@ class DemoStation {
           'kind': 'REPAYMENT',
         });
       case 'entry':
-        if (v['kind'] == 'PURCHASE') p!['stock'] += v['volume'];
-        entries.insert(0, {...m, 'amount': 0, ...detail});
+        final purchase = v['kind'] == 'PURCHASE';
+        final paid = v['kind'] == 'EXPENSE' || v['kind'] == 'SUPPLIER_PAYMENT';
+        if (purchase) p!['stock'] += v['volume'];
+        entries.insert(0, {
+          ...m,
+          'kind': v['kind'],
+          'label': (v['label'] as String?)?.trim() ?? v['kind'],
+          'amount': purchase || paid ? v['amount'] : 0,
+          if (purchase) ...{'productId': p!['id'], 'volume': v['volume']},
+          if (paid) 'method': v['method'] ?? 'CASH',
+          if (customer) 'customerId': account['id'],
+        });
       case 'open_shift':
         if (mine != null) throw StateError('Shift already open');
         shifts.insert(0, {...m, ...detail, 'status': 'OPEN'});
       case 'close_shift':
+        for (final r in requests) {
+          if (r['shiftId'] == v['id'] &&
+              const {'PENDING', 'APPROVED'}.contains(r['status'])) {
+            r['status'] = 'CANCELLED';
+          }
+        }
         int sum(String field) => bills
             .where(
               (b) =>
@@ -380,7 +558,8 @@ class DemoStation {
                   (e['kind'] == 'REPAYMENT' ? 1 : -1) * (e['amount'] as int),
             );
         mine!.addAll({
-          ...detail,
+          'cash': v['cash'],
+          'closing': v['closing'],
           'status': 'SUBMITTED',
           'expectedMeter': mine['opening'] + sum('volume'),
           'expectedCash': mine['float'] + sum('amount') + cash,

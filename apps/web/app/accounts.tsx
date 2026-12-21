@@ -335,6 +335,49 @@ export function BookForm() {
     p = s.products.find((v) => v.id === id);
   const [method, choose] = useState('CASH'),
     [role, pick] = useState('CUSTOMER');
+  const due = c ?? route.due;
+  const [paid, setPaid] = useState({ principal: '', interest: '0', amount: '', label: id ?? '' });
+  function paymentError(values: Payload): string {
+    if (action === 'SUPPLIER_PAYMENT') {
+      const name = String(values.label || '').trim().toLowerCase();
+      const balance = s.suppliers?.find((supplier) => supplier.name.toLowerCase() === name)?.due;
+      const amount = Number(values.amount);
+      if (balance != null && amount > balance)
+        return t(
+          `Payment of ${money(amount)} exceeds the supplier balance of ${money(balance)}.`,
+          `${money(amount)} చెల్లింపు సరఫరాదారు బకాయి ${money(balance)} కంటే ఎక్కువ.`,
+        );
+    }
+    if (!pay || values.principal == null || values.interest == null) return '';
+    const principal = Number(values.principal), interest = Number(values.interest);
+    const total = principal + interest;
+    if (total <= 0)
+      return t('Enter a payment greater than ₹0.', '₹0 కంటే ఎక్కువ చెల్లింపు నమోదు చేయండి.');
+    if (!due) return '';
+    const outstanding = due.principal + due.interest;
+    if (total > outstanding)
+      return t(
+        `Payment of ${money(total)} exceeds the outstanding balance of ${money(outstanding)}. Reduce the payment by ${money(total - outstanding)}.`,
+        `${money(total)} చెల్లింపు మొత్తం బకాయి ${money(outstanding)} కంటే ఎక్కువ. చెల్లింపును ${money(total - outstanding)} తగ్గించండి.`,
+      );
+    if (principal > due.principal)
+      return t(
+        `Principal payment of ${money(principal)} exceeds the principal due of ${money(due.principal)}.`,
+        `${money(principal)} అసలు చెల్లింపు అసలు బకాయి ${money(due.principal)} కంటే ఎక్కువ.`,
+      );
+    if (interest > due.interest)
+      return t(
+        `Interest payment of ${money(interest)} exceeds the interest due of ${money(due.interest)}.`,
+        `${money(interest)} వడ్డీ చెల్లింపు వడ్డీ బకాయి ${money(due.interest)} కంటే ఎక్కువ.`,
+      );
+    return '';
+  }
+  const problem = paymentError({
+    principal: scaled(paid.principal),
+    interest: scaled(paid.interest),
+    amount: scaled(paid.amount),
+    label: paid.label,
+  });
   const titles: Record<string, string> = {
     repay: t('Record payment', 'చెల్లింపు నమోదు'),
     customer: t('New customer', 'కొత్త ఖాతాదారు'),
@@ -359,6 +402,13 @@ export function BookForm() {
         inputMode={digits == null ? (key === 'phone' ? 'tel' : 'text') : 'decimal'}
         data-scale={digits}
         defaultValue={v == null ? '' : decimal(v, digits)}
+        {...((pay && (key === 'principal' || key === 'interest')) ||
+          (action === 'SUPPLIER_PAYMENT' && key === 'amount')
+          ? {
+              'aria-describedby': problem ? 'payment-error' : undefined,
+              onChange: (event) => setPaid({ ...paid, [key]: event.target.value }),
+            }
+          : {})}
       />
     </label>
   );
@@ -407,6 +457,11 @@ export function BookForm() {
       payload[field.name] = data;
     }
     if (entry) payload.kind = action;
+    const warning = paymentError(payload);
+    if (warning) {
+      toast(warning, true);
+      return;
+    }
     if (['driver', 'terms', 'repay'].includes(action)) payload.customerId = id;
     if (action === 'price') payload.productId = id;
     if (action === 'close_shift') payload.id = id;
@@ -444,11 +499,12 @@ export function BookForm() {
         {pay && (
           <>
             {!c && <h2>{route.extra}</h2>}
-            {c && (
+            {due && (
               <Pairs
                 rows={[
-                  [t('Principal due', 'అసలు బకాయి'), money(c.principal)],
-                  [t('Interest due', 'వడ్డీ బకాయి'), money(c.interest)],
+                  [t('Principal due', 'అసలు బకాయి'), money(due.principal)],
+                  [t('Interest due', 'వడ్డీ బకాయి'), money(due.interest)],
+                  [t('Outstanding balance', 'మొత్తం బకాయి'), money(due.principal + due.interest)],
                 ]}
               />
             )}
@@ -586,13 +642,19 @@ export function BookForm() {
                 maxLength={200}
                 required
                 defaultValue={action === 'SUPPLIER_PAYMENT' ? id : ''}
+                onChange={action === 'SUPPLIER_PAYMENT' ? (e) => setPaid({ ...paid, label: e.target.value }) : undefined}
               />
             </label>
             {action !== 'DISPUTE' && input('amount', t('Amount (₹)', 'మొత్తం (₹)'), 2)}
             {['EXPENSE', 'SUPPLIER_PAYMENT'].includes(action) && payment}
           </>
         )}
-        <button className="primary" disabled={busy}>
+        {problem && (
+          <p id="payment-error" role="alert" className="danger">
+            {problem}
+          </p>
+        )}
+        <button className="primary" disabled={busy || !!problem}>
           {busy ? t('Saving…', 'నమోదవుతోంది…') : t('Save', 'సేవ్ చేయండి')}
         </button>
       </form>

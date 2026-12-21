@@ -44,6 +44,108 @@ String indian(int value, [int digits = 2]) {
 String money(dynamic value) => value is int ? '₹${indian(value)}' : '—';
 String litres(dynamic value) => value is int ? '${indian(value, 3)} L' : '—';
 
+/// Cash and digital posting have distinct server codes. Neither a failed
+/// business check nor a stale balance should trigger an automatic payment.
+enum RepaymentIssue implements Exception {
+  invalid,
+  nothingDue,
+  principal,
+  interest,
+  overpayment;
+
+  static RepaymentIssue? fromServer(String code) => switch (code) {
+    'RPP_PRINCIPAL_EXCEEDS_DUE' => principal,
+    'RPP_INTEREST_EXCEEDS_DUE' => interest,
+    'RPP_NOTHING_DUE' => nothingDue,
+    'BUNK_OVERPAYMENT' => overpayment,
+    'RPP_INVALID_AMOUNT' ||
+    'RPP_ALLOCATION_MISMATCH' ||
+    'BUNK_INVALID_REPAYMENT' => invalid,
+    _ => null,
+  };
+
+  static RepaymentIssue? check(Json account, Json payment) {
+    final p = payment['principal'], i = payment['interest'];
+    final dueP = account['principal'], dueI = account['interest'];
+    if (p is! int ||
+        i is! int ||
+        p < 0 ||
+        i < 0 ||
+        p + i <= 0 ||
+        dueP is! int ||
+        dueI is! int) {
+      return invalid;
+    }
+    if (dueP + dueI == 0) return nothingDue;
+    if (p > dueP && i > dueI) return overpayment;
+    if (p > dueP) return principal;
+    if (i > dueI) return interest;
+    return null;
+  }
+
+  String message(bool te, [Json? account]) {
+    if (this == invalid) {
+      return te
+          ? 'అసలు లేదా వడ్డీకి సున్నా కంటే ఎక్కువ మొత్తం నమోదు చేయండి.'
+          : 'Enter a positive amount for principal or interest.';
+    }
+    if (this == nothingDue) {
+      return te
+          ? 'ఈ ఖాతాలో బాకీ లేదు. చెల్లింపు నమోదు కాలేదు.'
+          : 'Nothing is due on this account. No payment was recorded.';
+    }
+    if (account == null) {
+      return te
+          ? 'చెల్లింపు బాకీ కంటే ఎక్కువ. తాజా బాకీ కోసం మళ్లీ QR స్కాన్ చేయండి.'
+          : 'Payment exceeds the outstanding balance. Scan the QR again to check the latest balance.';
+    }
+    final p = money(account['principal']), i = money(account['interest']);
+    return switch (this) {
+      principal =>
+        te
+            ? 'చెల్లింపు అసలు బాకీ కంటే ఎక్కువ. గరిష్ఠ అసలు $p.'
+            : 'Payment exceeds the outstanding principal. Maximum principal $p.',
+      interest =>
+        te
+            ? 'చెల్లింపు వడ్డీ బాకీ కంటే ఎక్కువ. గరిష్ఠ వడ్డీ $i.'
+            : 'Payment exceeds the outstanding interest. Maximum interest $i.',
+      _ =>
+        te
+            ? 'చెల్లింపు బాకీ కంటే ఎక్కువ. గరిష్ఠ అసలు $p, వడ్డీ $i.'
+            : 'Payment exceeds the outstanding balance. Maximum principal $p and interest $i.',
+    };
+  }
+}
+
+/// Supplier totals are station-wide. Recent activity may contain only the
+/// latest payment, with the corresponding purchase on an older page.
+int supplierDue(List<Json> suppliers, String name) {
+  final key = name.trim().toLowerCase();
+  return suppliers
+          .where((s) => (s['name'] as String).toLowerCase() == key)
+          .firstOrNull?['due'] ??
+      0;
+}
+
+int freeCapacity(Json product) =>
+    (product['capacity'] ?? 10000000000) - product['stock'];
+
+enum SupplierIssue implements Exception {
+  overpayment,
+  capacity;
+
+  String message(bool te, int maximum) {
+    if (this == capacity) {
+      return te
+          ? 'ట్యాంకులో ఖాళీ కంటే పరిమాణం ఎక్కువ. గరిష్ఠ పరిమాణం ${litres(maximum)}.'
+          : 'Quantity exceeds the space left in this tank. Maximum ${litres(maximum)}.';
+    }
+    return te
+        ? 'చెల్లింపు సరఫరాదారు బాకీ కంటే ఎక్కువ. గరిష్ఠ చెల్లింపు ${money(maximum)}.'
+        : 'Payment exceeds the supplier balance. Maximum payment ${money(maximum)}.';
+  }
+}
+
 int costOf(int ml, int rate) => (ml * rate + 500) ~/ 1000;
 int volumeOf(int paise, int rate) => (paise * 1000 + rate ~/ 2) ~/ rate;
 

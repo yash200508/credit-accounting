@@ -49,9 +49,12 @@ Future<Json?> collect(
   bool te, {
   String? note,
   Duration? expiresIn,
+  String? Function(Json)? check,
+  String? initialError,
 }) {
   final form = GlobalKey<FormState>();
   final values = <String, dynamic>{};
+  final notice = ValueNotifier<String?>(initialError);
   return stationDialog<Json>(
     context: context,
     expiresIn: expiresIn,
@@ -60,6 +63,7 @@ Future<Json?> collect(
       title: Text(title),
       content: Form(
         key: form,
+        onChanged: () => notice.value = null,
         child: SizedBox(
           width: 420,
           child: Column(
@@ -146,6 +150,24 @@ Future<Json?> collect(
                               : scaled(v!, digits: field.digits!),
                         ),
                 ),
+              if (check != null)
+                ValueListenableBuilder<String?>(
+                  valueListenable: notice,
+                  builder: (context, error, _) => error == null
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              error,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
             ],
           ),
         ),
@@ -159,14 +181,15 @@ Future<Json?> collect(
           onPressed: () {
             if (form.currentState!.validate()) {
               form.currentState!.save();
-              Navigator.pop(dialog, values);
+              notice.value = check?.call(values);
+              if (notice.value == null) Navigator.pop(dialog, values);
             }
           },
           child: Text(te ? 'కొనసాగించండి' : 'Continue'),
         ),
       ],
     ),
-  );
+  ).whenComplete(notice.dispose);
 }
 
 class ScanScreen extends StatefulWidget {

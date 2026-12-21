@@ -1,6 +1,6 @@
 import { createContext, useContext, useId, type ReactNode } from 'react';
 import { ChevronLeft, ArrowRight, CircleHelp } from 'lucide-react';
-import type { State, Payload, Product, Role } from './data';
+import type { Customer, State, Payload, Product, Role } from './data';
 import { money, litres } from './data';
 import type { SupabaseClient } from '@supabase/supabase-js';
 export type Lang = 'en' | 'te';
@@ -30,13 +30,13 @@ export type View =
   | 'expenses'
   | 'team'
   | 'payments';
-export type Route = { view: View; id?: string; extra?: string };
+export type Route = { view: View; id?: string; extra?: string; due?: Pick<Customer, 'principal' | 'interest'> };
 export type System = {
   s: State;
   t: T;
   lang: Lang;
   route: Route;
-  go: (v: View, id?: string, extra?: string) => void;
+  go: (v: View, id?: string, extra?: string, due?: Route['due']) => void;
   back: () => void;
   run: (a: string, p?: Payload) => Promise<Payload | null>;
   client: SupabaseClient | null;

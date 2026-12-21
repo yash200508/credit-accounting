@@ -858,9 +858,10 @@ export class Demo {
           'DRIVER_UNAVAILABLE',
         );
       }
-      const principal = amount(p.principal ?? 0, 'INVALID_REPAYMENT', 0, c.principal);
-      const interest = amount(p.interest ?? 0, 'INVALID_REPAYMENT', 0, c.interest);
+      const principal = amount(p.principal ?? 0, 'INVALID_REPAYMENT');
+      const interest = amount(p.interest ?? 0, 'INVALID_REPAYMENT');
       check(principal + interest > 0, 'INVALID_REPAYMENT');
+      check(principal <= c.principal && interest <= c.interest, 'OVERPAYMENT');
       const row: Entry = {
         ...blank,
         ...record,

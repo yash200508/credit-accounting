@@ -10,15 +10,16 @@ extension _StationActions on _DashboardState {
     t('Nozzle', 'నాజిల్'),
     options: {for (final p in products) p['nozzle']: nozzleText(p)},
   );
-  Field fuelField([List<Json>? list]) => Field(
+  Field fuelField([List<Json>? list, String initial = '']) => Field(
     'productId',
     t('Fuel and nozzle', 'ఇంధనం, నాజిల్'),
+    initial: initial,
     options: {for (final p in list ?? products) p['id']: nozzleText(p)},
   );
-  Field methodField() => Field(
+  Field methodField([String initial = 'CASH']) => Field(
     'method',
-    t('Payment received by', 'చెల్లింపు రకం'),
-    initial: 'CASH',
+    t('Payment method', 'చెల్లింపు రకం'),
+    initial: initial,
     options: {
       for (final m in ['CASH', 'UPI', 'CARD', 'BANK']) m: statusText(m),
     },
@@ -27,13 +28,25 @@ extension _StationActions on _DashboardState {
     'reference',
     t('Digital payment reference', 'డిజిటల్ చెల్లింపు సంఖ్య'),
   );
-  Field litresField(String id, String label) =>
-      Field(id, label, digits: 3, min: 1);
   String nozzleText(Json p) =>
       "${p['nozzle']} · ${fuelName(p['name'], te)} · ${money(p['rate'])}/L";
-  Future<Json?> ask(String title, List<Field> fields, {String? note}) async {
+  Future<Json?> ask(
+    String title,
+    List<Field> fields, {
+    String? note,
+    String? initialError,
+    String? Function(Json)? check,
+  }) async {
     if (!mounted) return null;
-    return collect(context, title, fields, te, note: note);
+    return collect(
+      context,
+      title,
+      fields,
+      te,
+      note: note,
+      initialError: initialError,
+      check: check,
+    );
   }
 
   Future<void> submitForm(
@@ -192,24 +205,123 @@ extension _StationActions on _DashboardState {
     }
   }
 
+  Future<void> supplierEntry(String kind) async {
+    final purchase = kind == 'PURCHASE';
+    final station = data['stationId'];
+    Json? draft;
+    String? warning;
+    while (mounted && manager && data['stationId'] == station) {
+      final suppliers = items('suppliers');
+      final options = <String, String>{
+        for (final s in suppliers)
+          if (s['due'] > 0) s['name']: "${money(s['due'])} · ${s['name']}",
+      };
+      if (!purchase && options.isEmpty) {
+        toast(t('No supplier balance is due.', 'సరఫరాదారులకు బాకీ లేదు.'));
+        return;
+      }
+      final v = await ask(
+        statusText(kind),
+        [
+          Field(
+            'label',
+            purchase
+                ? t('Supplier name', 'సరఫరాదారు పేరు')
+                : t('Balance · Supplier', 'బాకీ · సరఫరాదారు'),
+            options: purchase ? null : options,
+            initial:
+                draft?['label'] ??
+                (!purchase && options.length == 1 ? options.keys.single : ''),
+          ),
+          Field(
+            'amount',
+            t('Amount ₹', 'మొత్తం ₹'),
+            digits: 2,
+            min: 1,
+            initial: draft == null ? '' : decimal(draft['amount']),
+          ),
+          if (purchase) ...[
+            fuelField(products, draft?['productId'] ?? ''),
+            Field(
+              'volume',
+              t('Quantity L', 'పరిమాణం లీ'),
+              digits: 3,
+              min: 1,
+              initial: draft == null ? '' : decimal(draft['volume'], 3),
+            ),
+          ] else
+            methodField(draft?['method'] ?? 'CASH'),
+        ],
+        initialError: warning,
+        check: (values) {
+          if (purchase) {
+            final p = product(values['productId']);
+            if (p == null) {
+              return t('Product unavailable.', 'ఉత్పత్తి అందుబాటులో లేదు.');
+            }
+            final room = freeCapacity(p);
+            if (values['volume'] > room) {
+              return SupplierIssue.capacity.message(te, room);
+            }
+          } else {
+            final due = supplierDue(suppliers, values['label']);
+            if (values['amount'] > due) {
+              return SupplierIssue.overpayment.message(te, due);
+            }
+          }
+          return null;
+        },
+      );
+      if (v == null || !mounted || !manager || data['stationId'] != station) {
+        return;
+      }
+      final details = [
+        "${v['label']} · ${money(v['amount'])}",
+        if (purchase)
+          "${product(v['productId'])?['nozzle']} · ${litres(v['volume'])}"
+        else
+          statusText(v['method']),
+        "${t('Balance after entry', 'నమోదు తర్వాత బాకీ')} ${money(supplierDue(suppliers, v['label']) + (purchase ? 1 : -1) * v['amount'])}",
+      ];
+      if (!await confirm(statusText(kind), details.join('\n')) ||
+          !mounted ||
+          !manager ||
+          data['stationId'] != station) {
+        return;
+      }
+      try {
+        await run('entry', {'kind': kind, ...v});
+        return;
+      } on SupplierIssue catch (issue) {
+        if (!mounted || stale || !manager || data['stationId'] != station) {
+          return;
+        }
+        final p = product(v['productId']);
+        if (purchase && p == null) {
+          toast(t('Product unavailable.', 'ఉత్పత్తి అందుబాటులో లేదు.'));
+          return;
+        }
+        final maximum = purchase
+            ? freeCapacity(p!)
+            : supplierDue(items('suppliers'), v['label']);
+        warning = issue.message(te, maximum);
+        draft = v;
+      }
+    }
+  }
+
   void entry(String kind) async {
-    final paid = ['PURCHASE', 'EXPENSE', 'SUPPLIER_PAYMENT'].contains(kind);
+    if (kind == 'PURCHASE' || kind == 'SUPPLIER_PAYMENT') {
+      await supplierEntry(kind);
+      return;
+    }
+    final paid = kind == 'EXPENSE';
     Json? v;
     if (paid || kind == 'DISPUTE') {
-      final supplier = kind == 'PURCHASE' || kind == 'SUPPLIER_PAYMENT';
       v = await ask(statusText(kind), [
-        Field(
-          'label',
-          supplier
-              ? t('Supplier name', 'సరఫరాదారు పేరు')
-              : t('Description', 'వివరాలు'),
-        ),
+        Field('label', t('Description', 'వివరాలు')),
         if (paid) Field('amount', t('Amount ₹', 'మొత్తం ₹'), digits: 2, min: 1),
-        if (kind == 'PURCHASE') ...[
-          fuelField(),
-          litresField('volume', t('Quantity L', 'పరిమాణం లీ')),
-        ] else if (paid)
-          methodField(),
+        if (paid) methodField(),
       ]);
       if (v == null) return;
     }
@@ -323,36 +435,64 @@ extension _StationActions on _DashboardState {
   }
 
   void collectPayment(Json c) async {
-    final v = await ask(
-      t('Collect payment', 'వసూలు'),
-      [
-        Field('principal', t('Principal ₹', 'అసలు ₹'), digits: 2, initial: '0'),
-        Field('interest', t('Interest ₹', 'వడ్డీ ₹'), digits: 2, initial: '0'),
-        methodField(),
-      ],
-      note:
-          "${c['name']}\n${t('Principal', 'అసలు')} ${money(c['principal'])} · ${t('Interest', 'వడ్డీ')} ${money(c['interest'])}",
-    );
-    if (v == null) return;
-    final sum = v['principal'] + v['interest'];
-    if (sum <= 0 ||
-        v['principal'] > c['principal'] ||
-        v['interest'] > c['interest']) {
-      toast(
-        t(
-          'Check principal and interest amounts.',
-          'అసలు, వడ్డీ మొత్తాలు తనిఖీ చేయండి.',
-        ),
+    Json? draft;
+    String? warning;
+    while (mounted) {
+      if (c['principal'] == 0 && c['interest'] == 0) {
+        toast(RepaymentIssue.nothingDue.message(te));
+        return;
+      }
+      final v = await ask(
+        t('Collect payment', 'వసూలు'),
+        [
+          Field(
+            'principal',
+            t('Principal ₹', 'అసలు ₹'),
+            digits: 2,
+            initial: draft == null ? '0' : decimal(draft['principal']),
+          ),
+          Field(
+            'interest',
+            t('Interest ₹', 'వడ్డీ ₹'),
+            digits: 2,
+            initial: draft == null ? '0' : decimal(draft['interest']),
+          ),
+          methodField(draft?['method'] ?? 'CASH'),
+        ],
+        note: [
+          c['name'],
+          "${t('Principal', 'అసలు')} ${money(c['principal'])} · ${t('Interest', 'వడ్డీ')} ${money(c['interest'])}",
+        ].join('\n'),
+        initialError: warning,
+        check: (payment) => RepaymentIssue.check(c, payment)?.message(te, c),
       );
-      return;
-    }
-    if (await reference(v) &&
-        await confirm(
-          t('Payment received?', 'చెల్లింపు అందిందా?'),
-          "${c['name']} · ${money(sum)} · ${statusText(v['method'])}",
-        )) {
-      final result = await run('repay', {'customerId': c['id'], ...v});
-      if (result != null) openReceipt(result['id']);
+      if (v == null || !mounted || !await reference(v)) return;
+      final sum = v['principal'] + v['interest'];
+      if (!await confirm(
+        t('Payment received?', 'చెల్లింపు అందిందా?'),
+        "${c['name']} · ${money(sum)} · ${statusText(v['method'])}",
+      )) {
+        return;
+      }
+      try {
+        final result = await run('repay', {'customerId': c['id'], ...v});
+        if (result != null) openReceipt(result['id']);
+        return;
+      } on RepaymentIssue catch (issue) {
+        if (!mounted) return;
+        // A concurrent payment can reduce the due amount. Use a freshly
+        // authorized snapshot, never the amount shown before the rejection.
+        final fresh = items(
+          'customers',
+        ).where((row) => row['id'] == c['id']).firstOrNull;
+        if (fresh == null || issue == RepaymentIssue.nothingDue) {
+          toast(issue.message(te));
+          return;
+        }
+        c = fresh;
+        draft = v;
+        warning = issue.message(te, c);
+      }
     }
   }
 

@@ -240,9 +240,9 @@ export default function Station() {
     );
     return () => clearInterval(id);
   }, [s, route, signed, refresh]);
-  function go(view: View, id?: string, extra?: string) {
+  function go(view: View, id?: string, extra?: string, due?: Route['due']) {
     open(false);
-    routeTo((p) => (view === 'home' ? [initial] : [...p.slice(-16), { view, id, extra }]));
+    routeTo((p) => (view === 'home' ? [initial] : [...p.slice(-16), { view, id, extra, due }]));
     window.scrollTo(0, 0);
   }
   function back() {
@@ -283,8 +283,11 @@ export default function Station() {
       }
       return result;
     } catch (e) {
-      toast(message(e, t), true);
-      if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE/.test(String((e as Error)?.message))) await refresh(true);
+      const reason = String((e as Error)?.message);
+      const amount = a === 'repay' ? Number(p.principal) + Number(p.interest) : Number(p.amount);
+      toast(message(e, t, amount), true);
+      if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE|OVERPAYMENT|EXCEEDS_DUE|NOTHING_DUE/.test(reason))
+        await refresh(true);
       return null;
     } finally {
       working(false);

@@ -238,7 +238,33 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         await reload();
       }
       return result;
+    } on RepaymentIssue {
+      await reload();
+      rethrow;
+    } on SupplierIssue {
+      await reload();
+      rethrow;
     } on PostgrestException catch (e) {
+      if (action == 'entry' &&
+          payload['kind'] == 'SUPPLIER_PAYMENT' &&
+          e.message == 'BUNK_SUPPLIER_OVERPAYMENT') {
+        await reload();
+        throw SupplierIssue.overpayment;
+      }
+      if (action == 'entry' &&
+          payload['kind'] == 'PURCHASE' &&
+          (e.message == 'BUNK_INVALID_QUANTITY' ||
+              e.code == '23514' && e.message.contains('bunk_products'))) {
+        await reload();
+        throw SupplierIssue.capacity;
+      }
+      final issue = action == 'repay'
+          ? RepaymentIssue.fromServer(e.message)
+          : null;
+      if (issue != null) {
+        await reload();
+        throw issue;
+      }
       final code = RegExp(r'^BUNK_[A-Z_]+$').hasMatch(e.message)
           ? e.message
           : '';
@@ -927,27 +953,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void reports() {
     final days = items('daily')..sort((a, b) => b['day'].compareTo(a['day']));
-    final suppliers = <String, int>{};
-    for (final e in items(
-      'entries',
-    ).where((r) => ['PURCHASE', 'SUPPLIER_PAYMENT'].contains(r['kind']))) {
-      final key = (e['label'] as String).toLowerCase();
-      suppliers[key] =
-          (suppliers[key] ?? 0) +
-          (e['kind'] == 'PURCHASE' ? 1 : -1) * (e['amount'] as int);
-    }
+    final suppliers = items('suppliers');
     showSheet(t('Sales and collections', 'అమ్మకాలు, వసూళ్లు'), [
+      if (suppliers.isNotEmpty)
+        label(t('Supplier balances', 'సరఫరాదారుల బాకీలు')),
+      for (final supplier in suppliers)
+        ValueRow(supplier['name'], money(supplier['due'])),
       for (final d in days)
         card(
           "${d['day']} · ${money(d['sales'])}",
           "${d['bills']} ${t('bills', 'బిల్లులు')} · ${litres(d['volume'])}\n${t('Collections', 'వసూళ్లు')} ${money(d['collections'])}",
         ),
-      if (suppliers.isNotEmpty)
-        label(
-          t('Supplier changes in recent entries', 'ఇటీవలి సరఫరాదారు మార్పులు'),
-        ),
-      for (final entry in suppliers.entries)
-        ValueRow(entry.key, money(entry.value)),
     ]);
   }
 

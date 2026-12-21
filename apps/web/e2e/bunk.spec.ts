@@ -4,12 +4,12 @@ import type { Role } from '../app/data';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const inside = (page: Page, name: string) => page.locator('main').getByRole('button', { name, exact: true });
 const menu = async (page: Page) => {
-  const mobile = page.getByRole('button', { name: /^(Menu|మెనూ)$/ });
-  if (await mobile.isVisible()) await mobile.click();
-  else await page.locator('header .avatar').click();
+  // After a reload the desktop and mobile controls may both be absent until hydration.
+  await page.locator('header button.mobile:visible, header .profile button[aria-expanded]:visible').first().click();
   await expect(page.locator('aside')).toBeVisible();
 };
 async function as(page: Page, role: Role) {
+  await page.locator('header select.demo:visible, header button.mobile:visible').first().waitFor();
   if (!(await page.locator('header select.demo').isVisible())) await menu(page);
   await page.locator('select.demo:visible').first().selectOption(role);
   await expect(page.locator('aside')).toBeHidden();
@@ -385,6 +385,70 @@ test('owner creates an account, changes its terms and manages driver access', as
   await expect(inside(page, 'Disable')).toBeVisible();
 });
 
+test('overpayment explains the excess and lets the owner correct it to a partial payment', async ({ page }) => {
+  const main = page.locator('main');
+  const openKiran = async () => {
+    await button(page, 'Accounts').click();
+    await main.getByRole('searchbox').fill('Kiran Logistics');
+    await main.getByRole('button', { name: /Kiran Logistics/ }).click();
+    await inside(page, 'Record payment').click();
+  };
+  const switchLanguage = async () => {
+    if (await page.locator('header button.mobile').isVisible()) await menu(page);
+    await page.locator('button.language:visible').first().click();
+    if (await page.locator('aside').isVisible()) await page.locator('aside button.icon').first().click();
+  };
+  await openKiran();
+  const principal = page.getByLabel('Principal paid (₹)');
+  const interest = page.getByLabel('Interest paid (₹)');
+  const alert = main.getByRole('alert');
+  await principal.fill('16800.01');
+  await expect(inside(page, 'Save')).toBeDisabled();
+  await expect(alert).toContainText('₹16,800.01 exceeds the outstanding balance of ₹16,800');
+  await expect(alert).toContainText('₹0.01');
+  await switchLanguage();
+  await expect(alert).toContainText('మొత్తం బకాయి ₹16,800');
+  await expect(inside(page, 'సేవ్ చేయండి')).toBeDisabled();
+  await fits(page);
+  await switchLanguage();
+  await principal.fill('1000.75');
+  await interest.fill('0.01');
+  await expect(alert).toContainText('Interest payment of ₹0.01 exceeds the interest due of ₹0');
+  await expect(inside(page, 'Save')).toBeDisabled();
+  await interest.fill('0');
+  await expect(alert).toHaveCount(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await expect(main.getByRole('heading', { name: 'Payment receipt' })).toBeVisible();
+  await expect(main).toContainText('₹1,000.75');
+  await inside(page, 'Done').click();
+  await expect(main).toContainText('₹35,800.75');
+  await openKiran();
+  await expect(main).toContainText('₹15,799.25');
+  await principal.fill('15799.26');
+  await expect(inside(page, 'Save')).toBeDisabled();
+  await expect(alert).toContainText('outstanding balance of ₹15,799.25');
+  await principal.fill('15799.25');
+  await expect(inside(page, 'Save')).toBeEnabled();
+});
+
+test('attendant collection checks the scanned balance before accepting a payment', async ({ page }) => {
+  await as(page, 'ATTENDANT');
+  await inside(page, 'Collect payment').click();
+  await inside(page, 'Use demo driver QR').click();
+  await expect(page.locator('main')).toContainText('Outstanding balance');
+  const principal = page.getByLabel('Principal paid (₹)');
+  await principal.fill('20000');
+  await expect(inside(page, 'Save')).toBeDisabled();
+  await expect(page.locator('main').getByRole('alert')).toContainText('Reduce the payment by ₹3,200');
+  await principal.fill('1500');
+  page.once('dialog', (dialog) => dialog.accept());
+  await inside(page, 'Save').click();
+  await expect(page.getByRole('heading', { name: 'Payment receipt' })).toBeVisible();
+  await as(page, 'CUSTOMER');
+  await expect(page.locator('main')).toContainText('₹15,300');
+});
+
 test('UPI repayment is reflected in collections and customer history, never on the driver account', async ({
   page,
 }) => {
@@ -445,6 +509,9 @@ test('delivery increases stock, supplier payment reduces dues and expenses post 
   await expect(supplier).toContainText('₹12,345.67');
   await supplier.getByRole('button', { name: 'Record payment' }).click();
   await expect(page.getByLabel('Supplier')).toHaveValue('Demo Fuel Depot');
+  await page.getByLabel('Amount (₹)').fill('12345.68');
+  await expect(inside(page, 'Save')).toBeDisabled();
+  await expect(main.getByRole('alert')).toContainText('supplier balance of ₹12,345.67');
   await page.getByLabel('Amount (₹)').fill('4345.67');
   await page.getByLabel('Payment method').selectOption('BANK');
   page.once('dialog', (dialog) => dialog.accept());

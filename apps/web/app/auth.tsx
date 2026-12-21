@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Brand, type T } from './kit';
+import { money } from './data';
 import { Languages, Moon, Sun } from 'lucide-react';
 export function Login({
   client,
@@ -171,8 +172,39 @@ export function Login({
     </div>
   );
 }
-export function message(err: unknown, t: T) {
+export function message(err: unknown, t: T, payment?: number) {
   const reason = String((err as { message?: string })?.message);
+  const amount = Number.isSafeInteger(payment) ? money(payment) + ' ' : '';
+  if (/BUNK_SUPPLIER_OVERPAYMENT/.test(reason))
+    return t(
+      `The ${amount}payment exceeds the supplier balance. Check the latest amount due.`,
+      `${amount}చెల్లింపు సరఫరాదారు బకాయి కంటే ఎక్కువ. తాజా బకాయి తనిఖీ చేయండి.`,
+    );
+  if (/RPP_NOTHING_DUE|BUNK_NOTHING_DUE/.test(reason))
+    return t(
+      `Nothing is due on this account. The ${amount}payment was not recorded.`,
+      `ఈ ఖాతాలో బకాయి లేదు. ${amount}చెల్లింపు నమోదు కాలేదు.`,
+    );
+  if (/RPP_PRINCIPAL_EXCEEDS_DUE/.test(reason))
+    return t(
+      `The ${amount}payment was declined. The principal entered exceeds the principal still due.`,
+      `${amount}చెల్లింపు నమోదు కాలేదు. నమోదు చేసిన అసలు మొత్తం మిగిలిన అసలు బకాయి కంటే ఎక్కువ.`,
+    );
+  if (/RPP_INTEREST_EXCEEDS_DUE/.test(reason))
+    return t(
+      `The ${amount}payment was declined. The interest entered exceeds the interest still due.`,
+      `${amount}చెల్లింపు నమోదు కాలేదు. నమోదు చేసిన వడ్డీ మిగిలిన వడ్డీ బకాయి కంటే ఎక్కువ.`,
+    );
+  if (/BUNK_OVERPAYMENT/.test(reason))
+    return t(
+      `The ${amount}payment exceeds the principal or interest due. Check the latest balance before retrying.`,
+      `${amount}చెల్లింపు అసలు లేదా వడ్డీ బకాయి కంటే ఎక్కువ. మళ్లీ ప్రయత్నించే ముందు తాజా బకాయి తనిఖీ చేయండి.`,
+    );
+  if (/BUNK_INVALID_REPAYMENT/.test(reason))
+    return t(
+      'Check the account and enter a positive payment amount.',
+      'ఖాతాను తనిఖీ చేసి సున్నా కంటే ఎక్కువ మొత్తం నమోదు చేయండి.',
+    );
   if (/BUNK_NO_ACCESS/.test(reason))
     return t(
       'No station linked. Ask the owner to link your verified phone.',

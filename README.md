@@ -6,6 +6,7 @@
 See the [web setup and walkthrough](apps/web/README.md), [Flutter setup](apps/mobile/README.md),
 [station API](docs/app-api.md), [notifications](docs/notifications.md) and [pilot operations](docs/operations-pilot.md).
 The original desktop data is separate. Hosted activation and migration remain pending.
+The [pilot verification record](docs/pilot-verification.md) separates automated checks from outstanding field tests.
 
 ### Test the station
 

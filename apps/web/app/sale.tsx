@@ -266,7 +266,12 @@ export function Sale() {
     const result = await run('lookup', { token: raw.trim() });
     if (!result) return;
     if (collect) {
-      go('repay', String(result.id), String(result.name));
+      // Attendants can see this account's balances only after an authorized scan.
+      const principal = Number(result.principal), interest = Number(result.interest);
+      const due = Number.isSafeInteger(principal) && Number.isSafeInteger(interest)
+        ? { principal, interest }
+        : undefined;
+      go('repay', String(result.id), String(result.name), due);
       return;
     }
     lookup(result);

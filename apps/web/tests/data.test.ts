@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { decimal, expireRequests, litres, money, scaled, vehicleNumber } from '../app/data';
 import { Demo } from '../app/demo';
+import { message } from '../app/auth';
+import { tr } from '../app/kit';
 
 const time = Date.parse('2026-12-18T17:45:00+05:30');
 function station() {
@@ -214,11 +216,59 @@ describe('per-tab training simulation', () => {
     expect((await d.call('state')).customers[0].available).toBe(3320000);
   });
 
+  test('overpayment is rejected without touching balances, history, reference, or retry key', async () => {
+    const d = station();
+    const before = await d.call('state');
+    const account = before.customers[0];
+    const payment = {
+      customerId: account.id,
+      method: 'UPI',
+      key: 'partial',
+      reference: 'DEMO-RETRY',
+      interest: 0,
+    };
+    for (const principal of [account.principal + 1, account.principal * 2]) {
+      await expect(d.call('repay', { ...payment, principal })).rejects.toThrow('BUNK_OVERPAYMENT');
+      expect(await d.call('state')).toEqual(before);
+    }
+    const partial = { ...payment, principal: 100075 };
+    const recorded = await d.call('repay', partial);
+    expect(await d.call('repay', partial)).toEqual(recorded);
+    const after = await d.call('state');
+    expect(after.entries).toHaveLength(before.entries.length + 1);
+    expect(after.customers[0].principal).toBe(account.principal - partial.principal);
+    const remainder = after.customers[0].principal;
+    const second = { customerId: account.id, method: 'CASH', principal: remainder + 1 };
+    await expect(d.call('repay', second)).rejects.toThrow('BUNK_OVERPAYMENT');
+    expect(await d.call('state')).toEqual(after);
+    await d.call('repay', { ...second, principal: remainder });
+    expect((await d.call('state')).customers[0].principal).toBe(0);
+    await expect(d.call('repay', { ...second, principal: 1 })).rejects.toThrow('BUNK_OVERPAYMENT');
+  });
+
+  test('connected repayment rejections have English and Telugu explanations', () => {
+    for (const code of [
+      'BUNK_OVERPAYMENT',
+      'RPP_PRINCIPAL_EXCEEDS_DUE',
+      'RPP_INTEREST_EXCEEDS_DUE',
+      'RPP_NOTHING_DUE',
+      'BUNK_SUPPLIER_OVERPAYMENT',
+    ]) {
+      const response = { message: code };
+      expect(message(response, tr('en'), 1680001)).toContain('₹16,800.01');
+      const te = message(response, tr('te'), 1680001);
+      expect(te).toContain('₹16,800.01');
+      expect(te).toContain('బకాయి');
+      expect(te).not.toContain(code);
+    }
+    expect(message({ message: 'BUNK_INVALID_REPAYMENT' }, tr('en'))).toContain('positive payment');
+  });
+
   test('digital references are shared by bills and repayments; failed attempts leave no traces', async () => {
     const d = station();
     const customerId = (await d.call('state')).customers[0].id;
     const payment = { method: 'UPI', principal: 20000, customerId, reference: 'UPI-NEW' };
-    await expect(d.call('repay', { ...payment, interest: 1 })).rejects.toThrow('INVALID_REPAYMENT');
+    await expect(d.call('repay', { ...payment, interest: 1 })).rejects.toThrow('BUNK_OVERPAYMENT');
     await d.call('repay', payment);
     await expect(d.call('sale', { ...cash, method: 'UPI', reference: 'upi-new' })).rejects.toThrow(
       'DUPLICATE_REFERENCE',
