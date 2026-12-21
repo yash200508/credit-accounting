@@ -4,6 +4,7 @@ Only the loopback URL and this repository's specific Docker database are allowed
 Uses synthetic users with random, ephemeral passwords. The stack is removed by CI.
 """
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -96,8 +97,14 @@ def main():
         "kind": "EXPENSE", "label": "Demo invoice", "amount": 1000, "method": "CASH"},
     })
     file = f"/station-proof/{STATION}/{entry['id']}.jpg"
-    # Generated in CI from a small local test image, never an operator's files.
-    image = Path(os.environ["RUNNER_TEMP"], "station-test.jpg").read_bytes()
+    # One white pixel, with no external image tools or personal files.
+    image = base64.b64decode(
+        "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYn"
+        "KSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo"
+        "KCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAA"
+        "AAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/E"
+        "ABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKpAB//Z"
+    )
     api("/storage/v1/object" + file, key, tokens["OWNER"], image, expected=(200, 201))
     api("/storage/v1/object" + file, key, tokens["OWNER"], image, expected=(400, 409))
     for role, token in tokens.items():

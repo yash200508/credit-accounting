@@ -27,18 +27,19 @@ try {
     );
     await connection.unsafe(await Deno.readTextFile(file));
   }
-  await connection.unsafe(`
-    create role bunk_notification_smoke nologin;
-    -- A local Supabase role creator can administer the role without being
-    -- allowed to SET ROLE. This membership exists only inside the rolled-back test.
-    grant bunk_notification_smoke to current_user with set true, inherit false;
-    grant usage on schema app_private to bunk_notification_smoke;
-    grant execute on function app_private.notification_worker(text,jsonb) to bunk_notification_smoke;
-    set local role bunk_notification_smoke;
-  `);
+  // Give the test session membership at role creation. The disposable role
+  // cannot log in and the role and grants are rolled back with the test.
+  await connection.unsafe("create role bunk_notification_smoke nologin role postgres");
+  await connection.unsafe("grant usage on schema app_private to bunk_notification_smoke");
+  await connection.unsafe(
+    "grant execute on function app_private.notification_worker(text,jsonb) to bunk_notification_smoke",
+  );
+  await connection.unsafe("set local role bunk_notification_smoke");
   const [access] =
-    await connection`select has_table_privilege(current_user,'app_private.notification_outbox','select') as direct`;
-  if (access.direct) throw Error("Worker has direct outbox access");
+    await connection`select current_user as actor, has_table_privilege(current_user,'app_private.notification_outbox','select') as direct`;
+  if (access.actor !== "bunk_notification_smoke" || access.direct) {
+    throw Error("Worker must only use the queue function");
+  }
   const work = queueOn(connection);
   const event = crypto.randomUUID();
   if (

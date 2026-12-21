@@ -83,11 +83,6 @@ jobs:
         if: ${{ !cancelled() && steps.schema_lint.outcome == 'success' }}
         run: |
           set -euo pipefail
-          if command -v magick >/dev/null; then
-            magick -size 16x16 xc:white "$RUNNER_TEMP/station-test.jpg"
-          else
-            convert -size 16x16 xc:white "$RUNNER_TEMP/station-test.jpg"
-          fi
           npx --yes supabase@${SUPABASE_CLI_VERSION} status -o json | python scripts/verify_local_station.py
 
       - name: Capture local container logs after failure
