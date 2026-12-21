@@ -40,6 +40,9 @@ jobs:
       - name: Verify pinned Supabase CLI
         run: npx --yes supabase@${SUPABASE_CLI_VERSION} --version
 
+      - name: Configure simulated phone verification in the disposable checkout
+        run: python scripts/verify_local_station.py --configure-local-phones
+
       - name: Start local Supabase
         run: npx --yes supabase@${SUPABASE_CLI_VERSION} start
 
@@ -79,7 +82,7 @@ jobs:
           npx --yes deno@2.9.9 test --frozen tests/delivery_test.ts
           npx --yes deno@2.9.9 run --frozen --allow-env --allow-net=127.0.0.1:54322 tests/worker.integration.ts
 
-      - name: Check local sign-in, role isolation and private expense photos
+      - name: Check local phone login, recovery, station writes, role isolation and private photos
         if: ${{ !cancelled() && steps.schema_lint.outcome == 'success' }}
         run: |
           set -euo pipefail

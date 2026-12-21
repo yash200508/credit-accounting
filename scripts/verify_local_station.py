@@ -12,6 +12,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tomllib
 import uuid
 from http.client import HTTPConnection
 
@@ -19,6 +20,35 @@ from http.client import HTTPConnection
 DATABASE = "supabase_db_credit-accounting-phase1-local-gamid"
 STATION = "a1000000-0000-0000-0000-000000000001"
 ROLES = {1: "OWNER", 3: "MANAGER", 4: "ATTENDANT", 5: "CUSTOMER", 6: "DRIVER"}
+CONFIG = Path("supabase/config.toml")
+TEST_PHONE = "12025550105"
+
+
+def with_test_phones(source):
+    # This disposable checkout has no deployment credentials. Keep global
+    # signups closed and all external SMS providers disabled.
+    prefix, marker, rest = source.partition("[auth.sms]\n")
+    sms, next_section, tail = rest.partition("\n[")
+    if not marker or not next_section or "test_otp" in tomllib.loads(source)["auth"]["sms"]:
+        raise RuntimeError("Unexpected local phone settings")
+    sms = sms.replace("enable_signup = false", "enable_signup = true", 1)
+    sms = sms.replace("enable_confirmations = false", "enable_confirmations = true", 1)
+    code = secrets.randbelow(900000) + 100000
+    updated = prefix + marker + sms + f'\n[auth.sms.test_otp]\n{TEST_PHONE} = "{code}"\n' + next_section + tail
+    validate_simulation(tomllib.loads(updated))
+    return updated
+
+
+def validate_simulation(settings):
+    auth = settings["auth"]
+    sms = auth["sms"]
+    if (settings["project_id"] != DATABASE.removeprefix("supabase_db_")
+            or auth["enable_signup"] or not sms["enable_signup"] or not sms["enable_confirmations"]
+            or any(isinstance(v, dict) and v.get("enabled") for v in sms.values())
+            or auth.get("hook", {}).get("send_sms", {}).get("enabled")
+            or set(sms.get("test_otp", {})) != {TEST_PHONE}):
+        raise RuntimeError("Expected a local-only test code with no SMS provider")
+    return sms["test_otp"][TEST_PHONE]
 
 
 def psql(statement):
@@ -171,6 +201,10 @@ def verify_station_day(key, tokens):
 def main():
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Only run in the disposable GitHub-hosted CI job")
+    if sys.argv[1:] == ["--configure-local-phones"]:
+        CONFIG.write_text(with_test_phones(CONFIG.read_text(encoding="utf-8")), encoding="utf-8")
+        return
+    code = validate_simulation(tomllib.loads(CONFIG.read_text(encoding="utf-8")))
     local = json.load(sys.stdin)
     if local["API_URL"].rstrip("/") not in {"http://127.0.0.1:54321", "http://localhost:54321"}:
         raise SystemExit("Expected the local Supabase gateway")
@@ -180,6 +214,7 @@ def main():
     # Only activate passwordless, synthetic accounts in the throwaway stack.
     psql(f"""
       update auth.users set encrypted_password=extensions.crypt('{password}',extensions.gen_salt('bf')),
+        phone='1202555010' || right(id::text,1), phone_confirmed_at=now(),
         confirmation_token='', recovery_token='', email_change='', email_change_token_new='',
         email_change_token_current='', phone_change='', phone_change_token='', reauthentication_token=''
       where id::text ~ '^10000000-0000-0000-0000-00000000000[123456]$'
@@ -188,7 +223,7 @@ def main():
     tokens = {}
     for suffix, role in ROLES.items():
         auth = api("/auth/v1/token?grant_type=password", key, payload={
-            "email": role.lower() + "-a@example.test", "password": password,
+            "phone": f"+1202555010{suffix}", "password": password,
         })
         if auth["user"]["id"] != f"10000000-0000-0000-0000-00000000000{suffix}":
             raise RuntimeError(f"Wrong {role} identity")
@@ -198,6 +233,20 @@ def main():
         if state["role"] != role or (role in {"ATTENDANT", "DRIVER"} and state["customers"]):
             raise RuntimeError(f"Incorrect {role} scope")
         print(f"Verified {role} sign-in and station state")
+    # Exercise recovery for an existing synthetic customer only. The CLI
+    # handles this number with its in-memory test code, without sending SMS.
+    phone = "+" + TEST_PHONE
+    api("/auth/v1/otp", key, payload={"phone": phone, "create_user": False})
+    verified = api("/auth/v1/verify", key, payload={"type": "sms", "phone": phone, "token": code})
+    replacement = secrets.token_hex(24)
+    api("/auth/v1/user", key, verified["access_token"], {"password": replacement}, verb="PUT")
+    api("/auth/v1/token?grant_type=password", key, payload={"phone": phone, "password": password},
+        expected=(400, 401))
+    recovered = api("/auth/v1/token?grant_type=password", key, payload={"phone": phone, "password": replacement})
+    if recovered["user"]["id"] != "10000000-0000-0000-0000-000000000005":
+        raise RuntimeError("Recovery changed the customer identity")
+    tokens["CUSTOMER"] = recovered["access_token"]
+    print("Verified simulated phone recovery, old password rejection and new login")
     api("/rest/v1/rpc/bunk", key, key, {"action": "state", "payload": {"stationId": STATION}},
         expected=(401, 403))
     # Install the same private bucket and policy used by the station clients.
