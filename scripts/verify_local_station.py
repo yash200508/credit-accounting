@@ -27,6 +27,11 @@ PLACEHOLDER = {"enabled": True, "account_sid": "test-only",
                "message_service_sid": "test-only", "auth_token": "test-only"}
 
 
+def test_password():
+    # Preserve the station policy while keeping every CI password ephemeral.
+    return "Aa4!" + secrets.token_hex(24)
+
+
 def with_test_phones(source):
     # CLI 2.109.1 disables phone login without a provider, even with test_otp.
     # Supply inert literals, never real credentials. A local SQL hook rejects
@@ -71,7 +76,8 @@ def psql(statement):
     )
 
 
-def api(path, key, token=None, payload=None, expected=(200,), verb=None, expected_error=None):
+def api(path, key, token=None, payload=None, expected=(200,), verb=None, expected_error=None,
+        auth_error=None):
     # No proxies, redirects, external hosts, credentials in logs or request tracing.
     conn = HTTPConnection("127.0.0.1", 54321, timeout=15)
     headers = {"apikey": key}
@@ -92,6 +98,8 @@ def api(path, key, token=None, payload=None, expected=(200,), verb=None, expecte
             error = json.loads(data)
             if error.get("code") != "P0001" or error.get("message") != expected_error:
                 raise RuntimeError(f"Expected application error {expected_error} from {path}")
+        if auth_error and json.loads(data).get("error_code") != auth_error:
+            raise RuntimeError(f"Expected authentication error {auth_error} from {path}")
         if response.status >= 400:
             return None
         return json.loads(data) if "json" in response.getheader("Content-Type", "") else data
@@ -222,7 +230,7 @@ def main():
         raise SystemExit("Expected the local Supabase gateway")
     key = local["ANON_KEY"]
     admin = local["SERVICE_ROLE_KEY"]
-    password = secrets.token_hex(24)
+    password = test_password()
     # Only activate passwordless, synthetic accounts in the throwaway stack.
     psql(f"""
       create function public.ci_no_sms(event jsonb) returns jsonb language plpgsql as $$
@@ -266,7 +274,9 @@ def main():
         raise RuntimeError("Missing local simulated phone mapping")
     api("/auth/v1/otp", key, payload={"phone": phone, "create_user": False})
     verified = api("/auth/v1/verify", key, payload={"type": "sms", "phone": phone, "token": code})
-    replacement = secrets.token_hex(24)
+    api("/auth/v1/user", key, verified["access_token"], {"password": secrets.token_hex(24)},
+        verb="PUT", expected=(422,), auth_error="weak_password")
+    replacement = test_password()
     api("/auth/v1/user", key, verified["access_token"], {"password": replacement}, verb="PUT")
     api("/auth/v1/token?grant_type=password", key, payload={"phone": phone, "password": password},
         expected=(400, 401))
