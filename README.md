@@ -7,6 +7,29 @@ See the [web setup and walkthrough](apps/web/README.md), [Flutter setup](apps/mo
 [station API](docs/app-api.md), [notifications](docs/notifications.md) and [pilot operations](docs/operations-pilot.md).
 The original desktop data is separate. Hosted activation and migration remain pending.
 
+### Test the station
+
+Open the [client builds](https://github.com/yash200508/credit-accounting/actions/workflows/bunkwise-clients.yml)
+and select a successful run. Sign in to GitHub to download its artifacts within seven days.
+The Android ZIP contains a debug APK for a test device. The web ZIP contains the static training PWA.
+The unsigned iOS job checks compilation only. Use the PWA on an iPhone until a signed build is available.
+
+1. Choose **Customer** in the demo and approve the waiting request.
+2. Switch to **Attendant** on the same device, dispense the approved amount and confirm the bill.
+3. Check the receipt and available balance as **Customer**, then check the restricted history as **Driver**.
+4. Check stock, collections and shifts as **Manager** and **Owner**. Switch between Telugu and English.
+
+The training apps use samples independently. Keep each workflow on one device and in one session.
+Changes reset on reload or restart. Never enter real customer data or use a training receipt for a sale.
+
+### Host the sample PWA
+
+Build from `apps/web` with `bun install --frozen-lockfile` and `bun run build:demo`.
+Upload only the contents of the generated `apps/web/out/` to a dedicated static HTTPS site.
+The export includes a demo-only service worker and headers for Cloudflare Pages and Vercel.
+A provider subdomain is sufficient. Check the manifest and offline reload on the final URL.
+Keep the demo on a different origin from any live station. Do not link a live database to the sample.
+
 ## Desktop application
 
 A Java 17 + JavaFX desktop application for managing gas-station/customer credit accounts in local offline mode. The current app uses a local SQLite database and keeps money values as integer paise for safer accounting calculations.

@@ -13,6 +13,7 @@ from urllib.parse import quote
 import psycopg
 from psycopg import sql
 
+import pages
 from bundle import Bundle, auth_key, identity, open_bundle, read_blocks, require, verify
 
 
@@ -74,7 +75,7 @@ def column_list(fields):
     return sql.SQL(",").join(map(sql.Identifier, fields))
 
 
-def export_tables(conn, destination, ref, hours=0):
+def export_tables(conn, destination, ref, hours=0, *, compare_pages=False):
     require(0 <= hours <= 48, "Bad recovery window")
     conn.execute("set transaction isolation level repeatable read, read only")
     conn.execute("set local search_path=pg_catalog")
@@ -86,21 +87,39 @@ def export_tables(conn, destination, ref, hours=0):
     archive = Bundle(destination, "delta" if hours else "database")
     archive.manifest.update(project=ref, as_of=start.isoformat(), migrations=migrations(conn),
                             since=since.isoformat() if hours else None)
+    base, groups = None, {}
+    if compare_pages and hours:
+        latest = max(destination.glob("database-*"), default=None)
+        if latest:
+            base = pages.load(latest, archive.manifest, start, archive.key, archive.recipient)
+        archive.manifest["page_base"] = base["folder"] if base else None
+        archive.manifest["page_base_mac"] = base["manifest"] if base else None
     for (ns, table), fields in schema(conn).items():
-        select = sql.SQL("select {} from {}").format(column_list(fields), sql.Identifier(ns, table))
-        times = [sql.Identifier(key) for key in ("created_at", "updated_at")
-                 if fields.get(key) in ("timestamp", "timestamptz")]
-        if hours and times:
-            select += sql.SQL(" where greatest({}) >= {}").format(sql.SQL(",").join(times), sql.Literal(since))
-        # No time column means full coverage, never skip a table silently.
+        select = sql.SQL("select {} from {} src").format(column_list(fields), sql.Identifier(ns, table))
+        selection = "all"
+        if pages.windowed(ns, table, fields):
+            if hours:
+                select += sql.SQL(" where created_at >= {} or created_at is null").format(sql.Literal(since))
+                selection = "recent"
+        elif compare_pages and ns != "auth" and (base or not hours):
+            label = ns + "." + table
+            groups[label] = pages.fingerprints(conn, ns, table, archive.key)
+            if base:
+                select += pages.changed(groups[label], base["groups"].get(label, {}))
+                selection = "changed_groups"
+        # A mutable row can change long after creation. Without a verified base
+        # always include it, regardless of which timestamp columns are present.
         statement = sql.SQL("copy ({}) to stdout with (format csv, encoding 'UTF8')").format(select)
         with conn.cursor() as cur:
             with cur.copy(statement) as stream:
                 record = archive.add(stream, schema=ns, table=table, columns=list(fields),
-                                     selection="recent" if hours and times else "all")
+                                     selection=selection)
             require(cur.rowcount >= 0, "Could not establish copied row count")
             record["rows"] = cur.rowcount
-    return archive.finish()
+    folder = archive.finish()
+    if compare_pages and not hours:
+        pages.save(folder, archive.manifest, groups, archive.key, archive.recipient)
+    return folder
 
 
 def objects(conn):
@@ -198,7 +217,8 @@ def main():
             if args.action == "storage":
                 result = export_storage(conn, args.directory, ref)
             else:
-                result = export_tables(conn, args.directory, ref, args.hours if args.action == "delta" else 0)
+                result = export_tables(conn, args.directory, ref, args.hours if args.action == "delta" else 0,
+                                       compare_pages=os.getenv("BUNK_COMPARE_PAGES") == "1")
         print("Backup created:", result.name)
     else:
         require(args.identity and bool(args.output) == (args.action == "extract"), "Check identity and output")
@@ -207,7 +227,10 @@ def main():
             with local() as conn:
                 print("Temporary tables restored and reconciled:", drill(conn, args.directory, secret))
         else:
-            manifest = verify(args.directory, secret, args.output)
+            manifest = open_bundle(args.directory, auth_key(), secret)
+            if manifest["kind"] == "delta":
+                pages.verify_dependency(args.directory.parent, manifest, secret)
+            verify(args.directory, secret, args.output)
             print("Verified:", manifest["kind"], manifest["created"], "records:", len(manifest["records"]))
 
 

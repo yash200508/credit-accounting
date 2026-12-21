@@ -19,6 +19,7 @@ import backup
 import bundle
 import capacity
 import legacy
+import pages
 import schedule
 
 
@@ -122,6 +123,93 @@ class PilotTests(unittest.TestCase):
                 patch.object(schedule, "notify") as alert, self.assertRaises(SystemExit):
             schedule.main()
         alert.assert_called_once_with("Bunk backup tick failed. Check the protected runner.")
+
+    @unittest.skipUnless(os.getenv("BUNK_DRILL_PORT"), "optional localhost PostgreSQL integration test")
+    def test_verified_page_delta(self):
+        name = "bunk_page_test_" + uuid.uuid4().hex
+        with backup.local() as admin:
+            admin.autocommit = True
+            admin.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+        with psycopg.connect(dbname=name, host="127.0.0.1", hostaddr="127.0.0.1", user="postgres",
+                             port=int(os.environ["BUNK_DRILL_PORT"]), password=os.environ["BUNK_DRILL_PASSWORD"],
+                             sslmode="disable") as conn:
+            conn.execute("""
+                create schema auth;
+                create schema app_private;
+                create schema supabase_migrations;
+                create table supabase_migrations.schema_migrations(version text);
+                insert into supabase_migrations.schema_migrations values ('12345678912345');
+                create table auth.users(id uuid, email text, phone text, created_at timestamptz,
+                                        updated_at timestamptz);
+                create table public.ledger_transactions(id int, amount_paise bigint, created_at timestamptz);
+                create table public.ledger_entries(id int, transaction_id int, direction text,
+                                                  amount_paise bigint, created_at timestamptz);
+                create table public.audit_events(id int primary key, note text, occurred_at timestamptz);
+                create table app_private.bunk_commands(id int primary key, complete boolean, digest bytea);
+                create table app_private.bunk_receipts(id int primary key);
+                create table app_private.bunk_shifts(id int primary key, created_at timestamptz,
+                                                     status text, verified_at timestamptz);
+                create table app_private.notification_preferences(id int primary key, updated_at timestamptz,
+                                                                   push_token text);
+                insert into app_private.bunk_shifts values (1, '2020-01-01', 'OPEN', null);
+                insert into app_private.notification_preferences values (1, '2020-01-01', 'token');
+                insert into public.audit_events
+                    select i, repeat('X',200), '2020-01-01' from generate_series(1,4000) i;
+                insert into app_private.bunk_commands values (1, false, 'digest');
+            """)
+            conn.commit()
+
+            def export(hours=3):
+                folder = backup.export_tables(conn, self.root, "local", hours, compare_pages=True)
+                conn.commit()
+                records = bundle.verify(folder, self.key)["records"]
+                return folder, {r["table"]: r["rows"] for r in records}
+
+            self.assertEqual(export()[1]["audit_events"], 4000)
+            full, _ = export(0)
+            self.assertEqual(backup.drill(conn, full, self.key), 8)
+            _, unchanged = export()
+            self.assertEqual(unchanged["audit_events"], 0)
+            self.assertEqual(unchanged["bunk_shifts"], 0)
+            rotated = x25519.Identity.generate()
+            with patch.dict(os.environ, BUNK_AGE_RECIPIENT=str(rotated.to_public())):
+                fallback = backup.export_tables(conn, self.root, "local", 3, compare_pages=True)
+                conn.commit()
+                fallback_meta = bundle.verify(fallback, rotated)
+                self.assertIsNone(fallback_meta["page_base"])
+                self.assertEqual(next(r for r in fallback_meta["records"] if r["table"] == "bunk_shifts")["rows"], 1)
+            conn.execute("""
+                insert into public.audit_events values (4001, 'LATE', '2020-01-01');
+                update app_private.bunk_commands set complete=true;
+                insert into app_private.bunk_receipts values (1);
+                update app_private.bunk_shifts set status='CLOSED', verified_at=now();
+                update app_private.notification_preferences set push_token=null;
+            """)
+            conn.commit()
+            delta, counts = export()
+            self.assertEqual(counts["bunk_commands"], 1)
+            self.assertEqual(counts["bunk_receipts"], 1)
+            self.assertLess(counts["audit_events"], 4001)
+            manifest = bundle.verify(delta, self.key)
+            self.assertEqual(manifest["page_base"], full.name)
+            pages.verify_dependency(self.root, manifest, self.key)
+            with self.assertRaisesRegex(ValueError, "Page base changed"):
+                pages.verify_dependency(self.root, dict(manifest, page_base_mac="wrong"), self.key)
+            default = backup.export_tables(conn, self.root, "local", 3)
+            conn.commit()
+            for folder, expected in [(default, "all"), (delta, "changed_groups")]:
+                files = {r["table"]: r for r in bundle.verify(folder, self.key)["records"]}
+                self.assertEqual(files["bunk_shifts"]["selection"], expected)
+                self.assertIn(b"CLOSED", b"".join(bundle.read_blocks(folder, files["bunk_shifts"], self.key)))
+                self.assertEqual(files["notification_preferences"]["rows"], 1)
+            record = next(r for r in manifest["records"] if r["table"] == "audit_events")
+            self.assertIn(b"4001,LATE", b"".join(bundle.read_blocks(delta, record, self.key)))
+            (full / "00000000.age").write_bytes(b"damage")
+            self.assertEqual(export()[1]["audit_events"], 4001)
+            fresh, _ = export(0)
+            (fresh / "pages.idx").write_bytes(b"tampered")
+            self.assertEqual(export()[1]["audit_events"], 4001)
+            self.assertEqual(backup.drill(conn, fresh, self.key), 8)
 
     @unittest.skipUnless(os.getenv("BUNK_DRILL_PORT"), "optional localhost PostgreSQL integration test")
     def test_postgres_snapshot_and_rehearsal(self):

@@ -65,6 +65,7 @@ jobs:
         run: python supabase/tests/scheduler/phase_2c_scheduler_registration.py
 
       - name: Lint public and private application schemas
+        id: schema_lint
         run: >-
           npx --yes supabase@${SUPABASE_CLI_VERSION} db lint --local
           --schema public,app_private --level warning --fail-on error
@@ -79,6 +80,7 @@ jobs:
           npx --yes deno@2.9.9 run --frozen --allow-env --allow-net=127.0.0.1:54322 tests/worker.integration.ts
 
       - name: Check local sign-in, role isolation and private expense photos
+        if: ${{ !cancelled() && steps.schema_lint.outcome == 'success' }}
         run: |
           set -euo pipefail
           if command -v magick >/dev/null; then

@@ -47,10 +47,16 @@ try {
     await work("otp_claim", { event }) !== "sent"
   ) throw Error("DB round trip failed");
   console.log("Verified restricted worker and OTP idempotency over loopback.");
+} catch (error) {
+  // Preserve the database error even if shutdown also fails on the runner.
+  console.error("Restricted worker check failed", error instanceof Error ? error.message : "unknown error");
+  throw error;
 } finally {
   try {
     await connection.unsafe("rollback");
   } finally {
-    await connection.end();
+    // The client can unref its last socket before Deno resolves top-level await.
+    // All statements, including the rollback, have already been awaited.
+    await connection.end({ timeout: 1 });
   }
 }

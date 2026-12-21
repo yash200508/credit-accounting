@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import backup
 import bundle
 import capacity
+import pages
 
 
 def notify(event):
@@ -37,7 +38,8 @@ def tick(root, now):
     # Run at 15 minutes past every hour. Late writes are covered by overlapping windows.
     ref = os.environ["BUNK_APPROVED_REF"]
     with backup.hosted() as conn:
-        path = backup.export_tables(conn, root, ref, hours=0 if now.hour == 0 else 3)
+        path = backup.export_tables(conn, root, ref, hours=0 if now.hour == 0 else 3,
+                                    compare_pages=os.getenv("BUNK_COMPARE_PAGES") == "1")
     print("Created", path.name)
     if now.hour != 0:
         return
@@ -76,7 +78,9 @@ def monthly(root, now):
         print("Restored tables", backup.drill(conn, folder, secret))
     for kind in ("storage", "delta"):
         folder, secret = latest(root, kind, now)
-        bundle.verify(folder, secret)
+        manifest = bundle.verify(folder, secret)
+        if kind == "delta":
+            pages.verify_dependency(root, manifest, secret)
         print("Verified", kind)
 
 
