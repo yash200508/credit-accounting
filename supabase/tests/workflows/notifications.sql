@@ -1,5 +1,9 @@
 -- Run after seed as postgres. No external messages and no persistent changes.
 begin;
+create extension if not exists pgtap with schema extensions;
+set local search_path = public, extensions;
+select plan(2);
+
 update auth.users set phone='15550101101',phone_confirmed_at=now() where id='10000000-0000-0000-0000-000000000005';
 set local role authenticated;
 do $$
@@ -92,8 +96,19 @@ begin
   if app_private.notification_worker('otp_claim','{"event":"test-event"}') is distinct from '"sent"'::jsonb
     then raise exception 'OTP replay after success'; end if;
   perform app_private.notification_worker('daily');
-  raise notice 'Notification consent, audience, duplicate, pricing and OTP replay checks passed';
 end;
 $$;
 set constraints all immediate;
+select is(
+  (select count(*) from app_private.notification_outbox
+   where channel = 'whatsapp' and status = 'sent'),
+  1::bigint,
+  'Only the consented delivery was recorded as sent after retries and opt-out'
+);
+select is(
+  app_private.notification_worker('otp_claim','{"event":"test-event"}'),
+  '"sent"'::jsonb,
+  'Daily processing preserves OTP replay protection'
+);
+select * from finish();
 rollback;

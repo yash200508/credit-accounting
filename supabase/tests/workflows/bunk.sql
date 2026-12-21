@@ -1,6 +1,10 @@
--- Run with psql -v ON_ERROR_STOP=1 on a freshly seeded local database.
+-- Run with supabase test db on a freshly seeded local database.
 -- No Auth passwords, external services or privileged local seed reset required.
 begin;
+create extension if not exists pgtap with schema extensions;
+set local search_path = public, extensions;
+select plan(2);
+
 set local role authenticated;
 do $$
 declare
@@ -111,8 +115,21 @@ begin
     then raise exception 'Customer balance or scope mismatch'; end if;
   if state ? 'suppliers' or state ? 'daily' or (state#>>'{bills,0,approvedAmount}')::bigint is distinct from 500000
     then raise exception 'Customer receipt or scope mismatch'; end if;
-  raise notice 'Station workflow and role checks passed';
 end;
 $$;
+reset role;
 set constraints all immediate;
+select is(
+  (select count(*) from app_private.bunk_bills
+   where station_id = 'a1000000-0000-0000-0000-000000000001' and method = 'CREDIT'),
+  1::bigint,
+  'Five-role workflow posts exactly one authorized credit bill after retries'
+);
+select is(
+  (select sum(amount_paise) from app_private.bunk_bills
+   where station_id = 'a1000000-0000-0000-0000-000000000001'),
+  485000::numeric,
+  'Cash and credit bills agree with the closed day total in paise'
+);
+select * from finish();
 rollback;
