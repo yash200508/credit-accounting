@@ -29,6 +29,9 @@ try {
   }
   await connection.unsafe(`
     create role bunk_notification_smoke nologin;
+    -- A local Supabase role creator can administer the role without being
+    -- allowed to SET ROLE. This membership exists only inside the rolled-back test.
+    grant bunk_notification_smoke to current_user with set true, inherit false;
     grant usage on schema app_private to bunk_notification_smoke;
     grant execute on function app_private.notification_worker(text,jsonb) to bunk_notification_smoke;
     set local role bunk_notification_smoke;
