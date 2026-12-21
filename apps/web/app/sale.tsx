@@ -16,7 +16,7 @@ import {
   ReceiptText,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { money, litres, scaled, type Method, type Payload, decimal } from './data';
+import { approvalDeadline, vehicleNumber, money, litres, scaled, type Method, type Payload, decimal } from './data';
 import {
   useApp,
   Link,
@@ -305,10 +305,12 @@ export function Sale() {
     if (new RegExp('^\\d{0,9}(?:\\.\\d{0,' + (byVolume ? 3 : 2) + '})?$').test(v)) set(v);
   }
   const over = charge > max || (!requesting && ml > (product.stock ?? 0));
+  const registration = vehicleNumber(vehicle, credit);
+  const invalidPlate = registration === null && vehicle.length > 0;
   async function submit() {
-    if (!product || !value || busy || over) return;
+    if (!product || !value || busy || over || registration === null) return;
     if (requesting) {
-      const result = await run('request', { token, vehicle, productId: product.id, amount: value });
+      const result = await run('request', { token, vehicle: registration, productId: product.id, amount: value });
       if (result) go('request', String(result.id));
       return;
     }
@@ -325,7 +327,7 @@ export function Sale() {
     )
       return;
     const result = await run('sale', {
-      vehicle: vehicle.trim() || null,
+      vehicle: registration || null,
       productId: product.id,
       nozzle: product.nozzle,
       method,
@@ -446,15 +448,25 @@ export function Sale() {
                   ]}
                 />
               ) : (
-                <label>
-                  {t('Vehicle number', 'వాహనం నంబర్')}
-                  {!credit && t(' (optional)', ' (ఐచ్ఛికం)')}
-                  <input
-                    maxLength={32}
-                    value={vehicle}
-                    onChange={(e) => plate(e.target.value.toUpperCase())}
-                  />
-                </label>
+                <div>
+                  <label>
+                    {t('Vehicle number', 'వాహనం నంబర్')}
+                    {!credit && t(' (optional)', ' (ఐచ్ఛికం)')}
+                    <input
+                      required={credit}
+                      placeholder="AP 16 AB 2486"
+                      value={vehicle}
+                      aria-invalid={invalidPlate}
+                      aria-describedby="plate-help"
+                      onChange={(e) => plate(e.target.value.replace(/[a-z]/g, (letter) => letter.toUpperCase()))}
+                    />
+                  </label>
+                  <small id="plate-help" className={invalidPlate ? 'danger' : ''} aria-live="polite">
+                    {invalidPlate && t('Invalid vehicle number. ', 'వాహనం నంబర్ సరిగా లేదు. ')}
+                    {t('State or BH format, e.g. AP 16 AB 2486 or 24 BH 1234 AA.',
+                      'రాష్ట్రం లేదా BH నంబర్. ఉదాహరణకు AP 16 AB 2486 లేదా 24 BH 1234 AA.')}
+                  </small>
+                </div>
               )}
               {digital && (
                 <label>
@@ -573,7 +585,8 @@ export function Sale() {
               !ml ||
               !charge ||
               over ||
-              (requesting && (!token || !vehicle.trim())) ||
+              registration === null ||
+              (requesting && !token) ||
               (digital && !reference.trim())
             }
             onClick={submit}
@@ -638,9 +651,10 @@ export function RequestDetail() {
   }, []);
   const p = s.products.find((v) => v.id === q?.productId);
   if (!q || !p) return <PageTitle title={t('Request unavailable', 'అభ్యర్థన అందుబాటులో లేదు')} />;
-  const seconds = Math.max(0, Math.ceil((Date.parse(q.expires) - now) / 1000)),
-    timed = ['PENDING', 'APPROVED'].includes(q.status);
-  const active = timed ? seconds > 0 : q.status === 'DISPENSING';
+  const deadline = approvalDeadline(q);
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const status = seconds > 0 ? q.status : 'EXPIRED';
+  const active = ['PENDING', 'APPROVED', 'DISPENSING'].includes(status);
   const customer = s.role === 'CUSTOMER',
     canDecide = customer && q.status === 'PENDING' && active;
   async function decide(approve: boolean) {
@@ -652,7 +666,7 @@ export function RequestDetail() {
   return (
     <div className="narrow stack approval">
       <PageTitle title={t('Fuel approval', 'ఇంధన అనుమతి')}>
-        {timed && (
+        {Number.isFinite(seconds) && seconds > 0 && (
           <span className="pill alert">
             <Timer />
             {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
@@ -674,7 +688,7 @@ export function RequestDetail() {
             [t('Vehicle', 'వాహనం'), q.vehicle],
             [t('Station', 'బంక్'), s.station],
             [t('Fuel', 'ఇంధనం'), label(t, p.name) + ' · ' + money(q.rate) + '/L'],
-            [t('Status', 'స్థితి'), label(t, timed && !seconds ? 'EXPIRED' : q.status)],
+            [t('Status', 'స్థితి'), label(t, status)],
             ...(customer
               ? [[t('Available now', 'అందుబాటులో ఉంది'), money(s.customers[0]?.available)] as [string, string]]
               : []),

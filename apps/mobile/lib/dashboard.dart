@@ -18,7 +18,9 @@ class Dashboard extends StatefulWidget {
     required this.language,
     required this.signOut,
     this.web,
+    this.now = DateTime.now,
   });
+  final DateTime Function() now;
   final BunkApi api;
   final bool te;
   final Widget language;
@@ -34,7 +36,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   bool busy = true, stale = false, refreshing = false;
   String tab = 'home';
   String? qrToken;
-  Timer? poll;
+  Timer? poll, expiryTimer;
   bool visible = true;
   int ticks = 0;
   String search = '';
@@ -102,9 +104,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         return;
       }
       if (tab == 'fills' || tab == 'home' && role == 'CUSTOMER') {
+        final now = widget.now();
         final active = items(
           'requests',
-        ).any((r) => ['PENDING', 'APPROVED'].contains(r['status']));
+        ).any((r) => (timeLeft(r, now) ?? Duration.zero) > Duration.zero);
         if (active) setState(() {});
         if (++ticks >= (active ? 10 : 30)) {
           ticks = 0;
@@ -114,10 +117,38 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     });
   }
 
+  // A modal or a slow network must not extend an authorization. Wake at the
+  // next deadline even on dashboards that do not poll, including staff home.
+  void scheduleExpiry() {
+    expiryTimer?.cancel();
+    final now = widget.now();
+    Duration? next;
+    for (final request in items('requests')) {
+      final left = timeLeft(request, now);
+      if (left != null &&
+          left > Duration.zero &&
+          (next == null || left < next)) {
+        next = left;
+      }
+    }
+    if (next == null) return;
+    expiryTimer = Timer(next, () {
+      if (!mounted || stale) return;
+      final now = widget.now();
+      final held = items(
+        'requests',
+      ).any((r) => r['status'] == 'APPROVED' && isExpired(r, now));
+      setState(() {});
+      scheduleExpiry();
+      if (held && visible && !busy) reload(silent: true);
+    });
+  }
+
   @override
   void dispose() {
     push.dispose();
     poll?.cancel();
+    expiryTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -143,6 +174,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         search = '';
       }
       data = next;
+      scheduleExpiry();
       watchPush();
       stale = false;
     } catch (_) {
@@ -167,6 +199,27 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<Json?> run(String action, Json payload) async {
     if (busy || stale || !mounted) return null;
+    if (const {'decide', 'start_fill', 'cancel_fill'}.contains(action)) {
+      final current = items(
+        'requests',
+      ).where((r) => r['id'] == payload['id']).firstOrNull;
+      final allowed = switch (action) {
+        'decide' => const {'PENDING'},
+        'start_fill' => const {'APPROVED'},
+        _ => const {'PENDING', 'APPROVED', 'DISPENSING'},
+      };
+      if (current == null ||
+          !allowed.contains(current['status']) ||
+          isExpired(current, widget.now())) {
+        toast(
+          t(
+            'Request expired or changed.',
+            'అభ్యర్థన గడువు ముగిసింది లేదా మారింది.',
+          ),
+        );
+        return null;
+      }
+    }
     if (refreshing) {
       toast(
         t(
@@ -190,10 +243,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ? e.message
           : '';
       toast(
-        '${t("Request declined. Check the details.", "వివరాలు తనిఖీ చేయండి.")} $code',
+        code == 'BUNK_VEHICLE_INVALID'
+            ? vehicleHint(te)
+            : '${t("Request declined. Check the details.", "వివరాలు తనిఖీ చేయండి.")} $code',
       );
       await reload();
-    } catch (_) {
+    } catch (e) {
+      if (e is FormatException && e.message == 'BUNK_VEHICLE_INVALID') {
+        toast(vehicleHint(te));
+        return null;
+      }
       toast(
         t(
           'Could not confirm. Check activity before retrying.',
@@ -207,10 +266,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return null;
   }
 
-  Future<bool> confirm(String title, String detail) async {
+  Future<bool> confirm(String title, String detail, {Json? request}) async {
     if (!mounted) return false;
-    return await showDialog<bool>(
+    return await stationDialog<bool>(
           context: context,
+          expiresIn: request == null ? null : timeLeft(request, widget.now()),
           builder: (ctx) => AlertDialog(
             scrollable: true,
             title: Text(title),
@@ -515,9 +575,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final bills = items('bills').where((b) => b['reversed'] != true);
     final account = items('customers').firstOrNull;
     final amount = bills.fold<int>(0, (sum, b) => sum + (b['amount'] as int));
+    final now = widget.now();
     final reqs = items('requests').where(
       (r) =>
-          !isExpired(r, DateTime.now()) &&
+          !isExpired(r, now) &&
           {'PENDING', 'APPROVED', 'DISPENSING'}.contains(r['status']),
     );
     final daily = items('daily').toList()
@@ -911,12 +972,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Widget fillCard(Json r) {
-    final status = isExpired(r, DateTime.now()) ? 'EXPIRED' : r['status'];
+    final now = widget.now();
+    final status = isExpired(r, now) ? 'EXPIRED' : r['status'];
     final mine = staff && r['mine'] == true;
     if (role == 'CUSTOMER' && status == 'PENDING') {
-      final seconds = DateTime.parse(
-        r['expires'],
-      ).difference(DateTime.now()).inSeconds.clamp(0, 300);
+      final seconds =
+          (timeLeft(r, now)!.inMicroseconds / Duration.microsecondsPerSecond)
+              .ceil()
+              .clamp(1, 300);
       final timer =
           '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
       return Column(

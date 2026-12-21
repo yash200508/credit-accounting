@@ -182,12 +182,19 @@ export function message(err: unknown, t: T) {
     return t('Check available stock, price and assigned nozzle.', 'నిల్వ, ధర, నాజిల్ తనిఖీ చేయండి.');
   if (/BUNK_QR_INVALID|ROTATE_QR/.test(reason))
     return t('Use a valid, active QR code.', 'చెల్లుబాటు అయ్యే QR కోడ్ వాడండి.');
+  if (/VEHICLE_INVALID|VEHICLE_REQUIRED/.test(reason))
+    return t(
+      'Enter a state or BH vehicle number, such as AP 16 AB 2486 or 24 BH 1234 AA.',
+      'రాష్ట్రం లేదా BH వాహనం నంబర్ నమోదు చేయండి. ఉదాహరణకు AP 16 AB 2486 లేదా 24 BH 1234 AA.',
+    );
   if (/INSUFFICIENT_CREDIT|DRIVER_LIMIT|MANAGER_LIMIT/.test(reason))
     return t('Amount exceeds the permitted limit.', 'మొత్తం అనుమతి పరిమితి దాటింది.');
   if (/SHIFT_REQUIRED/.test(reason)) return t('Open your nozzle shift first.', 'ముందు మీ షిఫ్ట్ ప్రారంభించండి.');
   if (/DAY_CLOSED/.test(reason)) return t('This business day is closed.', 'ఈ రోజు లావాదేవీలు ముగిశాయి.');
   if (/DAY_PENDING|ACTIVE_FILL/.test(reason))
     return t('Finish active fills and shifts first.', 'అన్ని పెండింగ్ లావాదేవీలు, షిఫ్టులు ముగించండి.');
+  if (/REQUEST_EXPIRED/.test(reason))
+    return t('Request expired. Start a new request.', 'గడువు ముగిసింది. కొత్త అభ్యర్థన పంపండి.');
   if (/REQUEST_|APPROVAL/.test(reason))
     return t('Approval unavailable. Refresh and check the timer.', 'అనుమతి అందుబాటులో లేదు. గడువు తనిఖీ చేయండి.');
   if (/BUNK_PHONE_NOT_VERIFIED/.test(reason))

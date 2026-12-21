@@ -11,6 +11,7 @@ import type {
   Shift,
   State,
 } from './data';
+import { approvalDeadline, vehicleNumber } from './data';
 
 // Disposable, per-tab training data. This model has no network or persistence.
 // The Supabase RPC, never this class, authorizes live operations.
@@ -546,7 +547,7 @@ export class Demo {
     check(this.role !== 'DRIVER' || this.drivers[0].active, 'NO_ACCESS');
     const now = this.clock();
     for (const request of this.requests) {
-      if (waiting(request) && Date.parse(request.expires) <= now) request.status = 'EXPIRED';
+      if (approvalDeadline(request) <= now) request.status = 'EXPIRED';
     }
     if (action === 'state') return this.state(now, p);
     const key = field(p.key);
@@ -620,8 +621,8 @@ export class Demo {
         }
         const prod = this.product(p.productId);
         check(!this.activeShift || this.activeShift.nozzle === prod.nozzle, 'PRODUCT_UNAVAILABLE');
-        const vehicle = upper(p.vehicle);
-        check(vehicle && vehicle.length <= 32, 'VEHICLE_REQUIRED');
+        const vehicle = vehicleNumber(p.vehicle);
+        check(vehicle, 'VEHICLE_INVALID');
         const request: Approval = {
           id: id(),
           customerId: c.id,
@@ -879,14 +880,15 @@ export class Demo {
     } else {
       const product = this.product(p.productId);
       const nozzle = upper(p.nozzle),
-        vehicle = upper(p.vehicle) || null;
+        plate = vehicleNumber(p.vehicle, method === 'CREDIT');
+      check(plate !== null, 'VEHICLE_INVALID');
+      const vehicle = plate || null;
       check(
         product.nozzle === nozzle &&
           (!shift || shift.nozzle === nozzle) &&
           !this.shifts.some((s) => s.nozzle === nozzle && s.status === 'OPEN' && s !== shift),
         'PRODUCT_UNAVAILABLE',
       );
-      check(!vehicle || vehicle.length <= 32, 'VEHICLE_REQUIRED');
       const charge = amount(p.amount, 'PRICE_OR_STOCK', 1),
         volume = amount(p.volume, 'PRICE_OR_STOCK', 1, product.stock);
       const r = this.requests.find((q) => q.id === p.requestId);

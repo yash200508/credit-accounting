@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'bunk.dart';
@@ -19,17 +20,41 @@ class Field {
   final bool required;
 }
 
+/// Tie the timeout to this route so it cannot close a different dialog.
+Future<T?> stationDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  Duration? expiresIn,
+}) async {
+  if (expiresIn == null) {
+    return showDialog<T>(context: context, builder: builder);
+  }
+  if (expiresIn <= Duration.zero) return null;
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final route = DialogRoute<T>(context: context, builder: builder);
+  final timer = Timer(expiresIn, () {
+    if (route.isActive) navigator.removeRoute(route);
+  });
+  try {
+    return await navigator.push(route);
+  } finally {
+    timer.cancel();
+  }
+}
+
 Future<Json?> collect(
   BuildContext context,
   String title,
   List<Field> fields,
   bool te, {
   String? note,
+  Duration? expiresIn,
 }) {
   final form = GlobalKey<FormState>();
   final values = <String, dynamic>{};
-  return showDialog<Json>(
+  return stationDialog<Json>(
     context: context,
+    expiresIn: expiresIn,
     builder: (dialog) => AlertDialog(
       scrollable: true,
       title: Text(title),
@@ -73,7 +98,15 @@ Future<Json?> collect(
                           decoration: InputDecoration(
                             labelText: field.title,
                             alignLabelWithHint: true,
+                            hintText: field.id == 'vehicle'
+                                ? 'AP 16 AB 2486'
+                                : null,
+                            errorMaxLines: 3,
                           ),
+                          textCapitalization: field.id == 'vehicle'
+                              ? TextCapitalization.characters
+                              : TextCapitalization.none,
+                          autocorrect: field.id != 'vehicle',
                           minLines: 1,
                           maxLines: field.digits == null ? 2 : 1,
                           keyboardType: field.digits != null
@@ -82,6 +115,15 @@ Future<Json?> collect(
                                 )
                               : TextInputType.text,
                           validator: (v) {
+                            if (field.id == 'vehicle') {
+                              return vehicleNumber(
+                                        v,
+                                        optional: !field.required,
+                                      ) ==
+                                      null
+                                  ? vehicleHint(te)
+                                  : null;
+                            }
                             if ((v ?? '').trim().isEmpty) {
                               return field.required
                                   ? (te ? 'తప్పనిసరి' : 'Required')
@@ -97,7 +139,9 @@ Future<Json?> collect(
                             return null;
                           },
                           onSaved: (v) =>
-                              values[field.id] = field.digits == null
+                              values[field.id] = field.id == 'vehicle'
+                              ? vehicleNumber(v, optional: !field.required)
+                              : field.digits == null
                               ? v!.trim()
                               : scaled(v!, digits: field.digits!),
                         ),

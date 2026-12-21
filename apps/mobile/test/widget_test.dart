@@ -31,10 +31,14 @@ void main() {
     );
     final replacement = await driver('issue_qr', {});
     await expectLater(staff('lookup', driverCode), throwsStateError);
-    await expectLater(staff('request', driverCode), throwsStateError);
+    await expectLater(
+      staff('request', {...driverCode, 'vehicle': 'AP 16 AB 2486'}),
+      throwsStateError,
+    );
     await staff('request', {
       ...accountCode,
       'productId': 'D2',
+      'vehicle': 'AP 16 AB 2486',
       'amount': 100000,
     });
     expect(rows(await driver('state', {}), 'requests'), hasLength(1));
@@ -69,7 +73,24 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('Vehicle registration'), findsOneWidget);
-    expect(find.text('AP 16 AB 2486'), findsOneWidget);
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+      'AP 16 AB 2486',
+    );
+    await tester.enterText(find.byType(TextFormField), 'invalid');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text(vehicleHint(false)), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), '  ap-16 ab 2486  ');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('AP-16 AB 2486'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'AP-@@-1234');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text(vehicleHint(false)), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -145,6 +166,7 @@ void main() {
         'method': 'CREDIT',
         'requestId': 'pending',
         'productId': 'D2',
+        'vehicle': 'AP 16 AB 2486',
         'volume': 50000,
         'amount': 480000,
       });

@@ -271,27 +271,42 @@ extension _StationActions on _DashboardState {
           ? t('Approve one fill?', 'ఒక్కసారి అనుమతించాలా?')
           : t('Decline request?', 'తిరస్కరించాలా?'),
       details(r),
+      request: r,
     )) {
       await run('decide', {'id': r['id'], 'approve': yes});
     }
   }
 
   void start(Json r) async {
-    if (await confirm(t('Start dispensing?', 'ఇంధనం ఇవ్వాలా?'), details(r))) {
+    if (await confirm(
+      t('Start dispensing?', 'ఇంధనం ఇవ్వాలా?'),
+      details(r),
+      request: r,
+    )) {
       await run('start_fill', {'id': r['id']});
     }
   }
 
-  void cancelFill(Json r) => submitForm(
-    'cancel_fill',
-    t('Cancel fill', 'అభ్యర్థన రద్దు'),
-    [Field('label', t('Reason (5–200 characters)', 'కారణం (5–200 అక్షరాలు)'))],
-    extra: {'id': r['id']},
-    note: t(
-      'Only cancel after confirming no fuel was dispensed.',
-      'ఇంధనం ఇవ్వలేదని నిర్ధారించాకే రద్దు చేయండి.',
-    ),
-  );
+  Future<void> cancelFill(Json r) async {
+    final values = await collect(
+      context,
+      t('Cancel fill', 'అభ్యర్థన రద్దు'),
+      [
+        Field(
+          'label',
+          t('Reason (5–200 characters)', 'కారణం (5–200 అక్షరాలు)'),
+        ),
+      ],
+      te,
+      expiresIn: timeLeft(r, widget.now()),
+      note: t(
+        'Only cancel after confirming no fuel was dispensed.',
+        'ఇంధనం ఇవ్వలేదని నిర్ధారించాకే రద్దు చేయండి.',
+      ),
+    );
+    if (values != null) await run('cancel_fill', {'id': r['id'], ...values});
+  }
+
   Future<bool> reference(Json data) async {
     if (['CREDIT', 'CASH'].contains(data['method'])) return true;
     final v = await ask(

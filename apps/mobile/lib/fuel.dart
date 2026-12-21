@@ -93,7 +93,12 @@ class _KeypadState extends State<Keypad> {
     final stock = p['stock'];
     final over = cap != null && amount > cap;
     final short = stock != null && volume > stock;
-    final valid = amount > 0 && volume > 0 && !over && !short;
+    final valid =
+        amount > 0 &&
+        volume > 0 &&
+        !over &&
+        !short &&
+        (!approval || vehicleNumber(vehicle) != null);
     final display = raw.isEmpty
         ? '0'
         : raw.contains('.')

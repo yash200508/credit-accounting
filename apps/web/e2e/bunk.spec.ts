@@ -174,6 +174,44 @@ test('Telugu and dark mode persist, system mode follows device, demo push stays 
   }
 });
 
+test('request expiry refreshes lists, badges and actions without reloading', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-18T17:45:00+05:30') });
+  await page.reload();
+  await as(page, 'CUSTOMER');
+  await page.locator('header .bell').click();
+  const first = page.locator('main .record').first();
+  await expect(first).toContainText('Awaiting approval');
+  await expect(page.locator('header .bell i')).toHaveCount(1);
+  await page.clock.fastForward(273_000);
+  await expect(first).toContainText('Expired');
+  await expect(page.locator('header .bell i')).toHaveCount(0);
+  await first.click();
+  await expect(page.locator('main')).toContainText('Expired');
+  await expect(page.locator('main')).not.toContainText('00:00');
+  await expect(inside(page, 'Approve ₹5,000')).toHaveCount(0);
+  await expect(inside(page, 'Decline request')).toHaveCount(0);
+  await inside(page, 'Back').click();
+  await expect(first).toContainText('Expired');
+  await button(page, 'My account').click();
+  await expect(page.locator('.alertRecord')).toHaveCount(0);
+});
+
+test('approved credit is released on expiry and the attendant cannot start filling', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-18T17:45:00+05:30') });
+  await page.reload();
+  await as(page, 'CUSTOMER');
+  await page.locator('.alertRecord').first().click();
+  await inside(page, 'Approve ₹5,000').click();
+  await expect(page.locator('main')).toContainText('₹28,200');
+  await page.clock.fastForward(273_000);
+  await expect(page.locator('main')).toContainText('₹33,200');
+  await as(page, 'ATTENDANT');
+  const first = page.locator('main .record').first();
+  await expect(first).toContainText('Expired');
+  await first.click();
+  await expect(inside(page, 'Start dispensing')).toHaveCount(0);
+});
+
 test('driver QR, attendant request, customer approval and actual credit charge', async ({ page }) => {
   const main = page.locator('main');
   await as(page, 'DRIVER');
@@ -189,8 +227,12 @@ test('driver QR, attendant request, customer approval and actual credit charge',
   await inside(page, 'New sale').click();
   await page.getByLabel('Payment method').selectOption('CREDIT');
   await inside(page, 'Use demo driver QR').click();
-  await page.getByLabel('Vehicle number').fill('AP 16 AB 7788');
   await inside(page, '₹5,000').click();
+  await page.getByLabel('Vehicle number').fill('X');
+  await expect(inside(page, 'Request approval')).toBeDisabled();
+  await expect(main).toContainText('Invalid vehicle number');
+  await page.getByLabel('Vehicle number').fill('ap 16 ab 7788');
+  await expect(page.getByLabel('Vehicle number')).toHaveValue('AP 16 AB 7788');
   await fits(page);
   await inside(page, 'Request approval').click();
   await expect(main).toContainText('Awaiting approval');
@@ -248,6 +290,12 @@ test('walk-in sale requires confirmation, updates stock and prints the right amo
   await inside(page, '1').click();
   await inside(page, '0').click();
   const charge = inside(page, 'Create bill for ₹1,060');
+  const plate = page.getByLabel('Vehicle number');
+  await plate.fill('X');
+  await expect(charge).toBeDisabled();
+  await plate.fill('24 BH 1234 AA');
+  await expect(charge).toBeEnabled();
+  await plate.fill('');
   page.once('dialog', (dialog) => dialog.dismiss());
   await charge.click();
   await expect(charge).toBeVisible();

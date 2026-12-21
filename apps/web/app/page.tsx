@@ -21,7 +21,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { App, Brand, initials, roles, label, tr, type View, type Route, type Lang, type Mode } from './kit';
-import type { Role, State, Payload } from './data';
+import { approvalDeadline, expireRequests, type Role, type State, type Payload } from './data';
 import type { Demo } from './demo';
 import { Login, message } from './auth';
 import { Overview } from './overview';
@@ -58,9 +58,10 @@ export default function Station() {
   const [lang, setLang] = useState<Lang>('en'),
     [mode, setMode] = useState<Mode>('system'),
     [night, setNight] = useState(false);
-  const [s, update] = useState<State | null>(null),
+  const [snapshot, update] = useState<State | null>(null),
     [path, routeTo] = useState<Route[]>([initial]),
     [menu, open] = useState(false);
+  const s = snapshot && expireRequests(snapshot);
   const [ready, init] = useState(false),
     [signed, login] = useState(false),
     [busy, working] = useState(false);
@@ -182,7 +183,7 @@ export default function Station() {
         moreFlags.current = new Set(
           (['bills', 'entries', 'shifts'] as Feed[]).filter((k) => next[k].length >= 300),
         );
-        update(next);
+        update(expireRequests(next));
         if (!quiet) toast('');
       } catch (e) {
         if (current === seq.current) {
@@ -196,6 +197,33 @@ export default function Station() {
   useEffect(() => {
     if (signed) void refresh();
   }, [signed, refresh]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const nearest = Math.min(...snapshot.requests.map(approvalDeadline));
+    if (!Number.isFinite(nearest)) return;
+    let timer: ReturnType<typeof setTimeout>;
+    // One timer per station, including in demo mode. Check again on resume
+    // because the browser can suspend timers while a phone is locked.
+    const check = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const delay = nearest - Date.now();
+      if (delay > 0) {
+        timer = setTimeout(check, delay);
+        return;
+      }
+      update((current) => current && expireRequests(current));
+      if (!lock.current && (demoMode || navigator.onLine)) void refresh(true);
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pageshow', check);
+    };
+  }, [snapshot, refresh]);
   useEffect(() => {
     if (!signed || demoMode || !s) return;
     // Only fetch while waiting for a decision or looking at the approval inbox.
@@ -223,6 +251,16 @@ export default function Station() {
   }
   async function run(a: string, p: Payload = {}): Promise<Payload | null> {
     if (!s || lock.current) return null;
+    // Recheck at the click, including after a confirmation prompt that paused timers.
+    if (['decide', 'start_fill', 'cancel_fill'].includes(a)) {
+      const row = s.requests.find((r) => r.id === p.id);
+      if (row && (row.status === 'EXPIRED' || approvalDeadline(row) <= Date.now())) {
+        update((current) => current && expireRequests(current));
+        toast(message(Error('BUNK_REQUEST_EXPIRED'), t), true);
+        if (demoMode || navigator.onLine) void refresh(true);
+        return null;
+      }
+    }
     lock.current = true;
     working(true);
     toast('');
@@ -246,6 +284,7 @@ export default function Station() {
       return result;
     } catch (e) {
       toast(message(e, t), true);
+      if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE/.test(String((e as Error)?.message))) await refresh(true);
       return null;
     } finally {
       working(false);

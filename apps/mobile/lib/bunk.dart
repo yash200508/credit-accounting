@@ -54,10 +54,51 @@ String localTime(dynamic stamp) {
   return '${two(time.day)}/${two(time.month)}/${time.year}  ${two(time.hour)}:${two(time.minute)}';
 }
 
-bool isExpired(Json item, DateTime now) {
+/// Only waiting requests expire. A fill already in progress can still be billed.
+Duration? timeLeft(Json item, DateTime now) {
+  if (item['status'] != 'PENDING' && item['status'] != 'APPROVED') {
+    return null;
+  }
   final expiry = DateTime.tryParse('${item['expires']}');
-  return {'PENDING', 'APPROVED'}.contains(item['status']) &&
-      (expiry == null || !expiry.isAfter(now));
+  return expiry?.difference(now) ?? Duration.zero;
+}
+
+bool isExpired(Json item, DateTime now) {
+  final left = timeLeft(item, now);
+  return item['status'] == 'EXPIRED' || left != null && left <= Duration.zero;
+}
+
+final _plateCharacters = RegExp(r'^[A-Za-z0-9]+(?:[ -]+[A-Za-z0-9]+)*$');
+final _plateFormat = RegExp(
+  r'^(?:[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}|[0-9]{2}BH[0-9]{4}[A-Z]{1,2})$',
+);
+
+/// Syntax only. Keep the displayed separators for exact approval matching.
+String? vehicleNumber(Object? input, {bool optional = false}) {
+  if (input == null && optional) return '';
+  if (input is! String) return null;
+  final value = input.replaceAll(RegExp(r'^ +| +$'), '');
+  if (value.isEmpty && optional) return '';
+  if (value.length > 32 || !_plateCharacters.hasMatch(value)) return null;
+  final plate = value.toUpperCase();
+  final compact = plate.replaceAll(RegExp(r'[ -]'), '');
+  return _plateFormat.hasMatch(compact) ? plate : null;
+}
+
+String vehicleHint(bool te) => te
+    ? 'సరైన వాహన సంఖ్య నమోదు చేయండి. ఉదా. AP 16 AB 2486'
+    : 'Enter a vehicle registration such as AP 16 AB 2486';
+
+void checkVehicle(String action, Json args) {
+  if (action != 'request' && action != 'sale') return;
+  final optional = action == 'sale' && args['method'] != 'CREDIT';
+  final plate = vehicleNumber(args['vehicle'], optional: optional);
+  if (plate == null) throw const FormatException('BUNK_VEHICLE_INVALID');
+  if (plate.isEmpty) {
+    args.remove('vehicle');
+  } else {
+    args['vehicle'] = plate;
+  }
 }
 
 bool canManage(String role) => {'OWNER', 'MANAGER'}.contains(role);
@@ -133,6 +174,7 @@ class BunkApi {
   Future<Json> run(String action, Json payload) async {
     if (_station == null) throw StateError('No station selected');
     final args = {...payload, 'stationId': _station};
+    checkVehicle(action, args);
     final fingerprint = jsonEncode([action, args]);
     if (action != 'lookup') {
       args['key'] = action == 'issue_qr'

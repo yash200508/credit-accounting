@@ -13,6 +13,8 @@ const demoNames = {
 
 /// Isolated training data. This adapter has no credentials or network client.
 class DemoStation {
+  DemoStation({this.now = DateTime.now});
+  final DateTime Function() now;
   final _codes = {'DRIVER': 'BUNKWISE-DEMO-${const Uuid().v4()}'};
 
   void _revoke(String role) {
@@ -81,10 +83,8 @@ class DemoStation {
     {'customerId': 'k', 'name': 'Arjun Rao', 'id': 'arjun', 'active': true},
   ];
   int managerLimit = 2000000;
-  String at([int minutes = 0]) => DateTime.now()
-      .toUtc()
-      .subtract(Duration(minutes: minutes))
-      .toIso8601String();
+  String at([int minutes = 0]) =>
+      now().toUtc().subtract(Duration(minutes: minutes)).toIso8601String();
   late final daily = <String, dynamic>{
     'day': at().substring(0, 10),
     'sales': 18642000,
@@ -193,8 +193,10 @@ class DemoStation {
       ..remove('key')
       ..remove('token')
       ..remove('stationId');
+    checkVehicle(action, detail);
+    final currentTime = now();
     for (final r in requests) {
-      if (isExpired(r, DateTime.now())) r['status'] = 'EXPIRED';
+      if (isExpired(r, currentTime)) r['status'] = 'EXPIRED';
     }
     final reserved = requests
         .where((r) => ['DISPENSING', 'APPROVED'].contains(r['status']))
@@ -314,11 +316,16 @@ class DemoStation {
         }
         q!['status'] = 'DISPENSING';
       case 'cancel_fill':
+        if (!admin ||
+            !['PENDING', 'APPROVED', 'DISPENSING'].contains(q?['status'])) {
+          throw StateError('Cannot cancel fill');
+        }
         q!['status'] = 'CANCELLED';
       case 'sale':
         if (v['method'] == 'CREDIT') {
           if (q?['status'] != 'DISPENSING' ||
               q?['staff'] != staff ||
+              detail['vehicle'] != q?['vehicle'] ||
               v['amount'] > q?['amount']) {
             throw StateError('Approval missing');
           }

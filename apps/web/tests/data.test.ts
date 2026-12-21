@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { decimal, litres, money, scaled } from '../app/data';
+import { decimal, expireRequests, litres, money, scaled, vehicleNumber } from '../app/data';
 import { Demo } from '../app/demo';
 
 const time = Date.parse('2026-12-18T17:45:00+05:30');
@@ -41,6 +41,47 @@ describe('integer money and volume', () => {
 });
 
 describe('per-tab training simulation', () => {
+  test('vehicle syntax is shared by requests and walk-in bills', async () => {
+    const d = station();
+    for (const plate of ['AP 16 AB 2486', 'ts9abc9876', 'AP12345', '24-bh-1234-a', '24 BH 1234 AA']) {
+      expect(vehicleNumber(plate)).toBe(plate.toUpperCase());
+    }
+    expect(vehicleNumber('  ap  16--AB 2486  ')).toBe('AP  16--AB 2486');
+    expect(vehicleNumber(' ', false)).toBe('');
+    expect(vehicleNumber(' ')).toBeNull();
+    await expect(d.call('request', { ...credit, token: d.driverToken, vehicle: '' })).rejects.toThrow(
+      'BUNK_VEHICLE_INVALID',
+    );
+    for (const vehicle of [
+      'X', '1234567', 'AP-AB-2486', 'AP 16 AB 248', '24 BH 1234', 'AP-16-AB-2486-',
+      '-AP16AB2486', 'AP/16/AB/2486', 'AP\t16AB2486', 'AP 16 ß 2486', 'AP' + ' '.repeat(30) + '16AB2486',
+    ]) {
+      expect(vehicleNumber(vehicle)).toBeNull();
+      await expect(d.call('request', { ...credit, token: d.driverToken, vehicle })).rejects.toThrow(
+        'BUNK_VEHICLE_INVALID',
+      );
+      await expect(d.call('sale', { ...cash, vehicle })).rejects.toThrow('BUNK_VEHICLE_INVALID');
+    }
+    await d.call('sale', { ...cash, vehicle: ' 24-bh-1234-a ' });
+    expect((await d.call('state')).bills[0].vehicle).toBe('24-BH-1234-A');
+  });
+
+  test('pending status expires at the deadline, including on a stale decision', async () => {
+    let now = time;
+    const d = new Demo('CUSTOMER', () => now);
+    const pending = await d.call('state');
+    now = Date.parse(pending.requests[0].expires);
+    expect(expireRequests(pending, now - 1)).toBe(pending);
+    expect(expireRequests(pending, now).requests[0].status).toBe('EXPIRED');
+    expect(pending.requests[0].status).toBe('PENDING');
+    for (const approve of [true, false]) {
+      await expect(d.call('decide', { ...initial, approve })).rejects.toThrow('REQUEST_EXPIRED');
+    }
+    const expired = await d.call('state');
+    expect(expired.requests[0].status).toBe('EXPIRED');
+    expect(expired.customers[0].available).toBe(3320000);
+  });
+
   test('only owners can add employees, and only admins see the roster', async () => {
     const d = station();
     const staff = { role: 'ATTENDANT', name: 'Demo Employee', phone: '+12025550194' } as const;
@@ -133,7 +174,7 @@ describe('per-tab training simulation', () => {
     await d.call('start_fill', { id });
     const bill = { ...credit, requestId: id, key: 'make-bill' };
     await expect(d.call('sale', { ...bill, amount: 500001 })).rejects.toThrow('APPROVAL_REQUIRED');
-    await expect(d.call('sale', { ...bill, vehicle: 'OTHER' })).rejects.toThrow('APPROVAL_REQUIRED');
+    await expect(d.call('sale', { ...bill, vehicle: 'AP 16 AB 2487' })).rejects.toThrow('APPROVAL_REQUIRED');
     await expect(d.call('sale', { ...bill, volume: 50010 })).rejects.toThrow('PRICE_OR_STOCK');
     const first = await d.call('sale', bill);
     expect(await d.call('sale', bill)).toEqual(first);

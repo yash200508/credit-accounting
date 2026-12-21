@@ -41,6 +41,40 @@ export type RequestRow = Dated & {
   mine: boolean;
   status: 'PENDING' | 'APPROVED' | 'DISPENSING' | 'CANCELLED' | 'REJECTED' | 'COMPLETED' | 'EXPIRED';
 };
+
+// A fill that already started remains authorized until it is posted or cancelled.
+export function approvalDeadline(row: Pick<RequestRow, 'status' | 'expires'>) {
+  if (row.status !== 'PENDING' && row.status !== 'APPROVED') return Infinity;
+  return Date.parse(row.expires) || 0;
+}
+
+// Project only the status locally. Balances must come from a fresh station snapshot.
+export function expireRequests(state: State, now = Date.now()): State {
+  if (!state.requests.some((row) => approvalDeadline(row) <= now)) return state;
+  return {
+    ...state,
+    requests: state.requests.map((row) =>
+      approvalDeadline(row) <= now ? { ...row, status: 'EXPIRED' } : row,
+    ),
+  };
+}
+
+// Syntax only. Preserve the original separators so the bill matches its approval.
+// null means invalid and '' means an omitted optional walk-in plate.
+export function vehicleNumber(value: unknown, required = true): string | null {
+  if (value == null) return required ? null : '';
+  if (typeof value !== 'string') return null;
+  const display = value.replace(/^ +| +$/g, '');
+  if (!display && !required) return '';
+  if (display.length > 32 || !/^[a-zA-Z0-9]+(?:[ -]+[a-zA-Z0-9]+)*$/.test(display)) return null;
+  const plate = display.toUpperCase();
+  return /^(?:[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}|[0-9]{2}BH[0-9]{4}[A-Z]{1,2})$/.test(
+    plate.replace(/[ -]/g, ''),
+  )
+    ? plate
+    : null;
+}
+
 type Recorded = Dated & {
   shiftId: string | null;
   customerId: string | null;
