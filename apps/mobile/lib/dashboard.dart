@@ -252,7 +252,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       stale = false;
       accessDenied = false;
     } catch (error) {
-      debugPrint('reload failed: $error');
       if (mounted) clearStation(error);
     } finally {
       if (mounted) {

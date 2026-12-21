@@ -28,12 +28,13 @@ class _Fixture {
     authOptions: const AuthClientOptions(autoRefreshToken: false),
     httpClient: MockClient(request),
   );
-  http.Response json(Object value, [int code = 200]) => http.Response(
-    jsonEncode(value),
-    code,
-    headers: {'Content-Type': 'application/json; charset=utf-8'},
-  );
   Future<http.Response> request(http.Request req) async {
+    http.Response json(Object value, [int code = 200]) => http.Response(
+      jsonEncode(value),
+      code,
+      request: req,
+      headers: {'Content-Type': 'application/json; charset=utf-8'},
+    );
     final body = req.body.isEmpty
         ? <String, dynamic>{}
         : jsonDecode(req.body) as Json;
@@ -157,7 +158,7 @@ void main() {
         phone ? '+919000000001' : 'test@example.invalid',
       );
       expect(site.calls.first, {'action': 'state', 'payload': {}});
-      expect(find.text(role), findsOneWidget,reason:t.widgetList<Text>(find.byType(Text)).map((e)=>e.data).join('|'));
+      expect(find.text(role), findsOneWidget);
       expect(
         find.text('New sale'),
         canBill(role) ? findsOneWidget : findsNothing,
@@ -312,9 +313,11 @@ void main() {
     (t) async {
       final site = _Fixture('OWNER');
       await open(t, site);
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      // The inactive transition is the last rendered frame before pause.
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await t.pump();
       expect(find.text('North station'), findsNothing);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       site.role = 'ATTENDANT';
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpAndSettle();
@@ -325,6 +328,51 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('Station switch clears old controls and checks the new station', (
+    t,
+  ) async {
+    final site = _Fixture('OWNER');
+    await open(t, site);
+    await menu(t);
+    await tap(t, 'Station access');
+    await menu(t);
+    await tap(t, 'Switch station');
+    await t.tap(find.byType(DropdownButtonFormField<String>));
+    await t.pumpAndSettle();
+    await t.tap(find.text('South station').last);
+    await t.pumpAndSettle();
+    site.role = 'DRIVER';
+    await tap(t, 'Continue');
+    expect(find.text('DRIVER'), findsOneWidget);
+    expect(find.text('North station'), findsNothing);
+    expect(find.text('Pause access'), findsNothing);
+    expect(find.text('South station'), findsOneWidget);
+    await t.pump(const Duration(seconds: 30));
+    await t.pumpAndSettle();
+    expect(site.calls.last, {
+      'action': 'access',
+      'payload': {'stationId': 'two'},
+    });
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Signing out of OTP setup never requests station data', (
+    t,
+  ) async {
+    final site = _Fixture('MANAGER');
+    await open(t, site, login: false);
+    await tap(t, 'First sign-in');
+    await t.enterText(find.byType(TextField).first, '90000 00001');
+    await tap(t, 'Send code');
+    await t.enterText(find.byType(TextField).last, '123456');
+    await tap(t, 'Verify');
+    await tap(t, 'Sign out');
+    expect(find.text('Sign in'), findsOneWidget);
+    expect(site.db.auth.currentSession, isNull);
+    expect(site.calls, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
 
   test(
     'Reject a late station response, wrong subject and wrong station',
