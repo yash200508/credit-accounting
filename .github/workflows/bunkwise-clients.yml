@@ -54,7 +54,9 @@ jobs:
           - target: Android
             runner: ubuntu-latest
           - target: iOS
-            runner: macos-latest
+            # Use the standard Intel pool when the ARM pool has no capacity.
+            # Xcode still compiles the application for physical ARM iPhones.
+            runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
