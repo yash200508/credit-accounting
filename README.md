@@ -1,11 +1,21 @@
 # Gas Station Credit Accounting
 
+**Bunkwise guides** · [Illustrated instructions by role](docs/user-guide/README.md) · [Download the illustrated PDF](docs/user-guide/Bunkwise-user-guide.pdf) · [Project status, verification and next steps](docs/PROJECT_STATUS.md)
+
+Use fictional data on the [testing site](https://suryalakshmifuelspoint.dpdns.org/). Business use and real customer transfers remain on hold.
+
 ## Bunkwise web and mobile clients
 
 [Try the offline demo](output/demo/Bunkwise.html) locally in a browser. It uses sample data and resets on reload.
 See the [web setup and walkthrough](apps/web/README.md), [Flutter setup](apps/mobile/README.md),
 [station API](docs/app-api.md), [notifications](docs/notifications.md) and [pilot operations](docs/operations-pilot.md).
-The original desktop data is separate. Hosted activation and migration remain pending.
+For **customer credit books only**, use [Accounts → Import old customer accounts](docs/customer-credit-import.md).
+Choose complete history, opening amounts or an opening balance with later entries. No desktop software is required.
+The separate [station handover](docs/paper-register/README.md) also covers operational records.
+Choose **Owner → profile menu → Paper books → Try a sample book → Review opening balances**.
+The sample shows ₹8,000 of principal and ₹45 of interest. Posting is disabled in practice.
+See [customer statements](docs/customer-statements.md), [separate test and station sites](docs/two-sites.md)
+and [phone checks](docs/mobile-pilot.md). Hosted activation and real transfers remain pending.
 The [pilot verification record](docs/pilot-verification.md) separates automated checks from outstanding field tests.
 
 ### Test the station

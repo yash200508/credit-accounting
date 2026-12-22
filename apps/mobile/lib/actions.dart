@@ -55,8 +55,9 @@ extension _StationActions on _DashboardState {
     List<Field> fields, {
     Json extra = const {},
     String? note,
+    String? Function(Json)? check,
   }) async {
-    final v = await ask(title, fields, note: note);
+    final v = await ask(title, fields, note: note, check: check);
     if (v != null) await run(action, {...v, ...extra});
   }
 
@@ -84,20 +85,8 @@ extension _StationActions on _DashboardState {
       phoneField(),
       if (id == null)
         Field('limit', t('Credit limit ₹', 'అరువు పరిమితి ₹'), digits: 2)
-      else ...[
-        Field(
-          'transactionLimit',
-          t('Per fill ₹', 'ఒక్కసారి ₹'),
-          digits: 2,
-          min: 1,
-        ),
-        Field(
-          'dailyLimit',
-          t('Daily limit ₹', 'రోజువారీ పరిమితి ₹'),
-          digits: 2,
-          min: 1,
-        ),
-      ],
+      else
+        ...driverLimitFields(),
     ],
     extra: {'customerId': ?id},
     note: role == 'MANAGER' && id == null
@@ -105,8 +94,141 @@ extension _StationActions on _DashboardState {
             'Manager limit ${money(data['managerLimit'])}',
             'మేనేజర్ పరిమితి ${money(data['managerLimit'])}',
           )
-        : null,
+        : id == null
+        ? null
+        : limitHelp,
+    check: id == null ? null : validateDriverLimits,
   );
+  String get limitHelp => t(
+    'Leave a field blank for no driver limit. Zero blocks fills. Account credit still applies.',
+    'పరిమితి లేకపోతే ఖాళీగా ఉంచండి. సున్నా పెడితే ఇంధనం తీసుకోలేరు. ఖాతా పరిమితి వర్తిస్తుంది.',
+  );
+  String? validateDriverLimits(Json v) => validDriverLimits(v)
+      ? null
+      : t(
+          'Choose limits up to ₹1,00,00,00,000.',
+          'గరిష్ఠ పరిమితి ₹1,00,00,00,000.',
+        );
+  List<Field> driverLimitFields([Json? driver]) => [
+    for (final pair in [
+      ('transactionLimit', t('Per fill ₹', 'ఒక్కసారి ₹')),
+      ('dailyLimit', t('Daily limit ₹', 'రోజువారీ పరిమితి ₹')),
+    ])
+      Field(
+        pair.$1,
+        pair.$2,
+        digits: 2,
+        required: false,
+        initial: driver?[pair.$1] == null ? '' : decimal(driver![pair.$1]),
+      ),
+  ];
+  String driverCap(Json d) {
+    String cap(String name) =>
+        d[name] == null ? t('No limit', 'పరిమితి లేదు') : money(d[name]);
+    return "${t('Per fill', 'ఒక్కసారి')} ${cap('transactionLimit')} · ${t('Daily', 'రోజుకు')} ${cap('dailyLimit')}";
+  }
+
+  Future<void> editDriverLimits(Json d) async {
+    final v = await ask(
+      d['name'],
+      driverLimitFields(d),
+      note: limitHelp,
+      check: validateDriverLimits,
+    );
+    if (v != null &&
+        await confirm(
+          t('Save driver limits?', 'డ్రైవర్ పరిమితులు మార్చాలా?'),
+          "${d['name']}\n${driverCap(v)}",
+        )) {
+      await run('driver_limits', {'id': d['id'], ...v});
+    }
+  }
+
+  Future<void> setAvailable(Json c) async {
+    final v = await ask(
+      t('Set available credit', 'అందుబాటులో అరువు మార్చు'),
+      [
+        Field(
+          'targetAvailable',
+          t('Available credit ₹', 'అందుబాటులో అరువు ₹'),
+          digits: 2,
+          initial: decimal(c['available']),
+        ),
+      ],
+      note: t(
+        'This adjusts the credit limit. Outstanding principal and reserved amounts are preserved.',
+        'అరువు పరిమితి మారుతుంది. అసలు బాకీ, నిలిపిన మొత్తం మారవు.',
+      ),
+      check: (v) => limitForAvailable(c, v['targetAvailable']) > 100000000000
+          ? t('Credit limit is too high.', 'అరువు పరిమితి చాలా ఎక్కువ.')
+          : null,
+    );
+    if (v == null || role != 'OWNER') return;
+    final limit = limitForAvailable(c, v['targetAvailable']);
+    if (await confirm(
+      t('Update credit limit?', 'అరువు పరిమితి మార్చాలా?'),
+      "${c['name']}\n${money(c['limit'])} → ${money(limit)}",
+    )) {
+      await run('terms', {
+        'customerId': c['id'],
+        'limit': limit,
+        ...v,
+        'rateBps': (c['rateBps'] as num).round(),
+        'graceDays': c['graceDays'],
+        'dueDays': c['dueDays'],
+      });
+    }
+  }
+
+  Future<void> adjustPrincipal(Json c) async {
+    final max = c['principal'] + c['available'];
+    final v = await ask(
+      t('Adjust outstanding principal', 'అసలు బాకీ సవరించు'),
+      [
+        Field(
+          'principal',
+          t('New principal ₹', 'కొత్త అసలు బాకీ ₹'),
+          digits: 2,
+          initial: decimal(c['principal']),
+        ),
+        Field(
+          'reason',
+          t('Reason (5–160 characters)', 'కారణం (5–160 అక్షరాలు)'),
+        ),
+      ],
+      note: t(
+        'Use this for a balance correction only. Use Collect to record a payment. This changes available credit and leaves a history entry.',
+        'బాకీ సవరణకు మాత్రమే వాడండి. చెల్లింపుకు వసూలు ఎంచుకోండి. ఈ మార్పు అరువును మారుస్తుంది, చరిత్రలో ఉంటుంది.',
+      ),
+      check: (v) {
+        if (v['principal'] == c['principal'] || v['principal'] > max) {
+          return t(
+            'Enter a different amount up to ${money(max)}.',
+            '${money(max)} వరకు వేరే మొత్తం నమోదు చేయండి.',
+          );
+        }
+        final length = (v['reason'] as String).runes.length;
+        return length < 5 || length > 160
+            ? t(
+                'Use 5–160 characters for the reason.',
+                'కారణం 5–160 అక్షరాల్లో రాయండి.',
+              )
+            : null;
+      },
+    );
+    if (v == null || role != 'OWNER') return;
+    if (await confirm(
+      t('Record this correction?', 'ఈ సవరణ నమోదు చేయాలా?'),
+      "${c['name']}\n${money(c['principal'])} → ${money(v['principal'])}\n${v['reason']}\n${t('No collection is recorded.', 'చెల్లింపు నమోదు కాదు.')}",
+    )) {
+      await run('adjust_principal', {
+        'customerId': c['id'],
+        'expectedPrincipal': c['principal'],
+        ...v,
+      });
+    }
+  }
+
   void terms(Json c) => submitForm(
     'terms',
     c['name'],
@@ -135,11 +257,47 @@ extension _StationActions on _DashboardState {
         digits: 0,
         initial: "${c['graceDays']}",
       ),
+      Field(
+        'blockAfterDays',
+        t('Pause after overdue days', 'గడువు దాటిన ఎన్ని రోజులకు అరువు ఆపాలి'),
+        initial: c['blockAfterDays']?.toString() ?? '',
+        required: false,
+        digits: 0,
+      ),
+      Field(
+        'overdueReminders',
+        t('Overdue reminders', 'బకాయి గుర్తుచూపులు'),
+        initial: c['overdueReminders'] == false ? 'no' : 'yes',
+        options: {
+          'yes': t('Weekly with consent', 'అనుమతితో వారానికోసారి'),
+          'no': t('Off', 'ఆఫ్'),
+        },
+      ),
     ],
     extra: {'customerId': c['id']},
+    check: (v) {
+      if (v['limit'] < c['limit'] - c['available'] ||
+          v['limit'] > 100000000000) {
+        return t(
+          'Allow for outstanding principal and active approvals.',
+          'అసలు బాకీ, నిలిపిన మొత్తం కలిపి పరిమితి నిర్ణయించండి.',
+        );
+      }
+      if (v['rateBps'] > 10000 ||
+          (v['blockAfterDays'] ?? 0) > 3650 ||
+          v['dueDays'] > 3650 ||
+          v['graceDays'] > 3650) {
+        return t(
+          'Use up to 100% interest and 3,650 days.',
+          'గరిష్ఠ వడ్డీ 100%, గడువు 3,650 రోజులు.',
+        );
+      }
+      v['overdueReminders'] = v['overdueReminders'] == 'yes';
+      return null;
+    },
     note: t(
-      'Interest and grace changes take effect tomorrow.',
-      'వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి అమలు అవుతాయి.',
+      'Leave pause days blank to keep credit open. Enter 0 to pause on the first overdue day. Interest and grace changes apply tomorrow.',
+      'ఆపకూడదంటే ఖాళీగా వదిలేయండి. గడువు దాటిన మొదటి రోజే ఆపాలంటే 0 ఇవ్వండి. వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి.',
     ),
   );
   void toggle(Json d) async {
@@ -156,22 +314,85 @@ extension _StationActions on _DashboardState {
     }
   }
 
-  void link() => submitForm(
-    'link',
-    t('Link verified phone', 'ధృవీకరించిన ఫోన్ జతచేయండి'),
-    [
-      Field(
-        'role',
-        t('Role', 'పాత్ర'),
-        options: {
-          for (final r in ['CUSTOMER', 'DRIVER', 'MANAGER', 'ATTENDANT'])
-            r: roleText(r),
-        },
+  Future<void> link() async {
+    if (!manager || widget.api.demo) return;
+    final station = data['stationId'];
+    final roles = [
+      'CUSTOMER',
+      'DRIVER',
+      if (role == 'OWNER') ...['MANAGER', 'ATTENDANT'],
+    ];
+    final chosen = await ask(
+      t('Link verified phone', 'ధృవీకరించిన ఫోన్ జతచేయండి'),
+      [
+        Field(
+          'role',
+          t('Role', 'పాత్ర'),
+          options: {for (final r in roles) r: roleText(r)},
+        ),
+        phoneField(),
+      ],
+      note: t(
+        'Ask the user to verify their phone first. For a customer or driver, use the number on their existing record.',
+        'ముందుగా ఫోన్ నంబర్‌ను ధృవీకరించమని అడగండి. ఖాతాదారు లేదా డ్రైవర్‌కు వారి రికార్డులోని నంబర్ వాడండి.',
       ),
-      nameField(),
-      phoneField(),
-    ],
-  );
+    );
+    if (chosen == null || !mounted || station != data['stationId']) return;
+    final selectedRole = chosen['role'] as String;
+    if (canBill(selectedRole)) {
+      final named = await ask(roleText(selectedRole), [
+        nameField(),
+      ], note: chosen['phone']);
+      if (named == null) return;
+      chosen.addAll(named);
+    }
+    if (!mounted || station != data['stationId']) return;
+    if (await confirm(
+          t('Grant station access?', 'స్టేషన్ అనుమతి ఇవ్వాలా?'),
+          [
+            data['station'],
+            roleText(selectedRole),
+            chosen['name'],
+            chosen['phone'],
+          ].whereType<String>().join('\n'),
+        ) &&
+        manager &&
+        station == data['stationId']) {
+      await run('link', chosen);
+    }
+  }
+
+  Future<void> setMemberAccess(Json person) async {
+    if (role != 'OWNER') return;
+    final station = data['stationId'];
+    final active = person['active'] == true;
+    final confirmed = await confirm(
+      active
+          ? t('Pause access?', 'అనుమతి నిలిపివేయాలా?')
+          : t('Restore access?', 'అనుమతి పునరుద్ధరించాలా?'),
+      [
+        data['station'],
+        person['name'],
+        memberDetail(person),
+        active
+            ? t(
+                'They will lose station access. Their unused approvals, pending requests and QR codes will be cancelled.',
+                'స్టేషన్ ప్రవేశం ఆగుతుంది. ఉపయోగించని అనుమతులు, పెండింగ్ అభ్యర్థనలు, QR కోడ్‌లు రద్దవుతాయి.',
+              )
+            : t(
+                'They can use this station again with the same role. Cancelled approvals and QR codes stay cancelled.',
+                'వారు మళ్లీ అదే పాత్రతో ఈ స్టేషన్‌ను ఉపయోగించవచ్చు. రద్దైన అనుమతులు, QR కోడ్‌లు తిరిగి పనిచేయవు.',
+              ),
+      ].join('\n'),
+    );
+    if (confirmed &&
+        mounted &&
+        role == 'OWNER' &&
+        data['stationId'] == station) {
+      await run('set_access', {'id': person['id'], 'active': !active});
+    }
+  }
+
   void openShift() =>
       submitForm('open_shift', t('Open shift', 'షిఫ్ట్ ప్రారంభించండి'), [
         nozzleField(),
@@ -340,8 +561,8 @@ extension _StationActions on _DashboardState {
       if (!await confirm(
         t('Issue a new QR?', 'కొత్త QR జారీ చేయాలా?'),
         t(
-          'This replaces your previous code and cancels any unstarted requests for it.',
-          'పాత కోడ్, దానికి సంబంధించిన ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి.',
+          'This replaces your QR and cancels its unstarted requests. Advance approvals stay active.',
+          'పాత QR, దాని ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి. ముందస్తు అనుమతులు ఉంటాయి.',
         ),
       )) {
         return;
@@ -349,18 +570,18 @@ extension _StationActions on _DashboardState {
       final result = await run('issue_qr', {});
       qrToken = result?['token'];
     }
-    if (qrToken == null || !mounted) return;
+    final token = qrToken;
+    if (token == null || !mounted) return;
+    final screen = QrScreen(
+      token: token,
+      te: te,
+      station: data['station'],
+      name: data['name'] ?? roleText(role),
+      driver: role == 'DRIVER',
+    );
     await Navigator.push<void>(
       context,
-      MaterialPageRoute(
-        builder: (_) => QrScreen(
-          token: qrToken!,
-          te: te,
-          station: data['station'],
-          name: data['name'] ?? roleText(role),
-          driver: role == 'DRIVER',
-        ),
-      ),
+      MaterialPageRoute(builder: (_) => screen),
     );
   }
 
@@ -368,8 +589,8 @@ extension _StationActions on _DashboardState {
     if (await confirm(
       t('Revoke QR?', 'QR రద్దు చేయాలా?'),
       t(
-        'This also cancels unstarted requests.',
-        'ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి.',
+        'Unstarted requests for this QR will be cancelled. Cancel advance approvals separately.',
+        'QRకి సంబంధించిన ప్రారంభించని అభ్యర్థనలు రద్దవుతాయి. ముందస్తు అనుమతులు విడిగా రద్దు చేయండి.',
       ),
     )) {
       qrToken = null;
@@ -587,6 +808,7 @@ extension _StationActions on _DashboardState {
       collectPayment(customer);
       return;
     }
+    if (!await useAdvance(customer, {'token': token}) || !mounted) return;
     final p = await chooseProduct();
     if (p == null || !mounted) return;
     final vehicle = await ask(customer['name'], [

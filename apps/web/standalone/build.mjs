@@ -10,6 +10,7 @@ const result = await Bun.build({
   define: {
     'process.env.NODE_ENV': '"production"',
     'process.env.NEXT_PUBLIC_DEMO_MODE': '"1"',
+    'process.env.NEXT_PUBLIC_TEST_EMAIL_ONLY': '"0"',
     'process.env.NEXT_PUBLIC_SUPABASE_URL': 'undefined',
     'process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': 'undefined',
     'process.env.NEXT_PUBLIC_FIREBASE_CONFIG': 'undefined',
@@ -26,7 +27,7 @@ const fonts = read(noto + 'index.css').replace(
   /url\(\.\/files\/([\w.-]+)\)/g,
   (_, file) => 'url(' + data('font/woff2', noto + 'files/' + file) + ')',
 );
-const css = (read('app/styles.css') + read('app/compact.css')).replace(
+const css = (read('app/styles.css') + read('app/compact.css') + read('app/register.css')).replace(
   /url\(['"]?\/([\w.-]+)['"]?\)/g,
   (_, file) => 'url(' + data(file.endsWith('.svg') ? 'image/svg+xml' : 'font/woff2', 'public/' + file) + ')',
 );

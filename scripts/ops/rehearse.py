@@ -45,7 +45,7 @@ def new_database():
                            sslmode="disable", connect_timeout=5)
 
 
-def initialize(conn):
+def migrate_empty(conn):
     # Local substitutes for platform-owned objects only. Never installed as migrations.
     conn.execute("""
         create schema auth;
@@ -73,8 +73,14 @@ def initialize(conn):
         conn.execute(body)
         conn.execute("insert into supabase_migrations.schema_migrations values (%s)", (path.name.split("_")[0],))
         conn.commit()
+
+
+def initialize(conn, *, partial_repayment=False):
+    migrate_empty(conn)
     conn.execute((ROOT / "supabase/seed.sql").read_text(encoding="utf-8"))
     conn.execute("create temp table bunkwise_synthetic_rehearsal(marker boolean)")
+    if partial_repayment:
+        conn.execute("insert into bunkwise_synthetic_rehearsal values(true)")
     conn.execute(Path(__file__).with_name("pilot_day.sql").read_text(encoding="utf-8"))
     stats = conn.execute("""
         select count(*), count(*) filter (where method='CREDIT'), sum(amount_paise), sum(volume_ml),
@@ -83,7 +89,8 @@ def initialize(conn):
                (select sum(amount_paise) from app_private.bunk_entries where kind='REPAYMENT')
         from app_private.bunk_bills
     """).fetchone()
-    bundle.require(stats == (200, 30, 9400000, 940000, 1, 2000000, 900000), "Unexpected shift totals")
+    paid = 850000 if partial_repayment else 900000
+    bundle.require(stats == (200, 30, 9400000, 940000, 1, 2000000, paid), "Unexpected shift totals")
     conn.commit()
 
 

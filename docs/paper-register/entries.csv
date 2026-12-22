@@ -1,0 +1,11 @@
+account_no,date,kind,amount_rs,annual_percent,reference
+101,2026-01-01,CREDIT,800.00,,Ledger A p3 line 1
+101,2026-01-02,CREDIT,200.00,,Ledger A p3 line 2
+101,2026-01-03,PAYMENT,400.00,,Receipt 804
+101,2026-01-04,INTEREST,12.50,,Ledger A p3 line 4
+101,2026-01-05,INTEREST_PAYMENT,2.50,,Receipt 806
+102,2026-01-01,CREDIT,365.00,,Ledger A p7 line 1
+102,2026-01-04,RATE,,9,Rate note p7 line 2
+102,2026-01-05,INTEREST_PAYMENT,0.18,,Receipt 807
+103,2026-01-02,CREDIT,250,,Ledger A p8 line 1
+103,2026-01-03,PAYMENT,250,,Ledger A p8 line 2

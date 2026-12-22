@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   BadgeCheck,
+  BookOpen,
   ChevronRight,
   Download,
   Wallet,
@@ -12,7 +13,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { type Customer, type Payload, decimal, scaled, litres, money } from './data';
+import { type Customer, type Payload, decimal, scaled, litres, money, stationPhone } from './data';
 import {
   useApp,
   PageTitle,
@@ -22,7 +23,6 @@ import {
   Pump,
   Pairs,
   label,
-  download,
   formatDate,
   dateKey,
   ref,
@@ -30,17 +30,24 @@ import {
   Help,
 } from './kit';
 import { Requests } from './sale';
+import { StatementPanel } from './statement';
 
 export function Accounts() {
-  const { s, t, go, route } = useApp(),
+  const { s, t, go, route, admin } = useApp(),
     [term, search] = useState('');
   const list = s.customers.filter((c) =>
-    (c.name + ' ' + c.phone).toLowerCase().includes(term.trim().toLowerCase()),
+    [c.name, c.phone, c.address].filter(Boolean).join(' ').toLowerCase().includes(term.trim().toLowerCase()),
   );
   const collect = route.extra === 'collect';
   return (
     <>
       <PageTitle title={collect ? t('Collect payment', 'చెల్లింపు నమోదు') : t('Credit accounts', 'అరువు ఖాతాలు')}>
+        {admin && !collect && (
+          <button onClick={() => go('creditBooks')}>
+            <BookOpen />
+            {t('Import old customer accounts', 'పాత కస్టమర్ ఖాతాలు దిగుమతి చేయండి')}
+          </button>
+        )}
         <button onClick={() => go('payments')}>{t('Collections', 'వసూళ్లు')}</button>
         <button className="primary" onClick={() => go('form', 'customer')}>
           <Plus />
@@ -50,7 +57,7 @@ export function Accounts() {
       <div className="panel stack">
         <input
           type="search"
-          placeholder={t('Search by name or phone', 'పేరు లేదా నంబర్ వెతకండి')}
+          placeholder={t('Search by name, phone or address', 'పేరు, ఫోన్ లేదా చిరునామాతో వెతకండి')}
           value={term}
           onChange={(e) => search(e.target.value)}
         />
@@ -59,7 +66,7 @@ export function Accounts() {
             <span className="avatar">{initials(c.name)}</span>
             <div>
               <b>{c.name}</b>
-              <small>{c.phone}</small>
+              <small>{[c.phone, c.address].filter(Boolean).join(' · ')}</small>
             </div>
             <div>
               {money(c.principal + c.interest)}
@@ -109,36 +116,22 @@ export function Account() {
   const { s, t, go, route, owner, admin, lang, busy, run } = useApp();
   const c = admin ? s.customers.find((v) => v.id === route.id) : s.customers[0];
   const [filter, tab] = useState(0);
+  const [statement, showStatement] = useState(false);
   if (!c) return <Empty />;
   const due = c.principal + c.interest;
   const bills = s.bills.filter((b) => b.customerId === c.id),
     drivers = s.drivers.filter((v) => v.customerId === c.id);
+  const adjustments = s.adjustments?.filter((v) => v.customerId === c.id) || [];
   const latest = bills[0],
     p = s.products.find((p) => p.id === latest?.productId);
   const rows = [...bills, ...s.entries.filter((v) => v.kind === 'REPAYMENT' && v.customerId === c.id)]
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .filter((v) => !filter || ('kind' in v ? filter === 2 : filter === 1));
-  const statement = () =>
-    download('account-' + c.id, [
-      ['Station', 'Account', 'Account ID', 'Outstanding INR', 'Available INR'],
-      [s.station, c.name, c.id, decimal(due), decimal(c.available)],
-      [],
-      ['ID', 'Date', 'Vehicle', 'Method', 'Charge INR', 'Payment INR', 'Reversed'],
-      ...rows.map((v) => [
-        v.id,
-        v.at,
-        'vehicle' in v ? v.vehicle : '',
-        v.method,
-        'kind' in v ? '' : decimal(v.amount),
-        'kind' in v ? decimal(v.amount) : '',
-        v.reversed,
-      ]),
-    ]);
   const pending = s.requests.filter((q) => q.status === 'PENDING');
   return (
     <>
       <PageTitle title={c.name}>
-        <button onClick={statement}>
+        <button aria-expanded={statement} onClick={() => showStatement(!statement)}>
           <Download />
           {t('Statement', 'స్టేట్‌మెంట్')}
         </button>
@@ -148,12 +141,26 @@ export function Account() {
             {t('Record payment', 'చెల్లింపు నమోదు')}
           </button>
         ) : (
-          <button className="primary" onClick={() => go('qr')}>
-            <QrCode />
-            {t('My QR', 'నా QR')}
-          </button>
+          <>
+            <button onClick={() => go('qr')}>
+              <QrCode />
+              {t('My QR', 'నా QR')}
+            </button>
+            {s.role === 'CUSTOMER' && (
+              <button className="primary" onClick={() => go('advance')}>
+                <ShieldCheck />
+                {t('Approve in advance', 'ముందే అనుమతించండి')}
+              </button>
+            )}
+          </>
         )}
       </PageTitle>
+      {admin && c.address && (
+        <p style={{ overflowWrap: 'anywhere' }}>
+          {t('Address', 'చిరునామా')} · {c.address}
+        </p>
+      )}
+      {statement && <StatementPanel key={[s.stationId, s.userId, c.id].join('/')} customer={c} />}
       {!admin &&
         pending.map((q) => (
           <button key={q.id} className="record alertRecord" onClick={() => go('request', q.id)}>
@@ -245,12 +252,101 @@ export function Account() {
             <More kind="entries" />
             <small>
               {t(
-                'Statement exports the displayed fuel bills and payments. Interest is included in the total due.',
-                'చూపిన బిల్లులు, చెల్లింపులు మాత్రమే ఎగుమతి అవుతాయి. మొత్తం బకాయిలో వడ్డీ ఉంటుంది.',
+                'Open Statement for a monthly summary or the full ledger, including interest and corrections.',
+                'నెలవారీ వివరాలు లేదా వడ్డీ, సవరణలతో పూర్తి ఖాతా కోసం స్టేట్‌మెంట్ తెరవండి.',
               )}
             </small>
           </section>
           <div className="stack">
+            <section className="panel stack">
+              <h2>{t('Payment terms', 'చెల్లింపు నియమాలు')}</h2>
+              <Pairs
+                rows={[
+                  [t('Due after (days)', 'గడువు రోజులు'), c.dueDays],
+                  [t('Overdue days', 'గడువు దాటిన రోజులు'), c.daysLate ?? 0],
+                  [
+                    t('Pause credit', 'అరువు నిలిపివేత'),
+                    c.blockAfterDays == null
+                      ? t('Off', 'ఆఫ్')
+                      : c.blockAfterDays === 0
+                        ? t('First overdue day', 'గడువు దాటిన మొదటి రోజు')
+                        : t(
+                            `After ${c.blockAfterDays} overdue days`,
+                            `గడువు దాటి ${c.blockAfterDays} రోజుల తర్వాత`,
+                          ),
+                  ],
+                  [
+                    t('Overdue reminders', 'బకాయి గుర్తుచూపులు'),
+                    c.overdueReminders === false ? t('Off', 'ఆఫ్') : t('With consent', 'అనుమతితో'),
+                  ],
+                  [t('Grace days', 'మినహాయింపు రోజులు'), c.graceDays],
+                  [t('Annual interest', 'వార్షిక వడ్డీ'), decimal(c.rateBps) + '%'],
+                  [t('Reserved for fuel', 'ఇంధనానికి రిజర్వు'), money(c.limit - c.available - c.principal)],
+                ]}
+              />
+              {c.blockAfterDays != null && (c.daysLate ?? 0) > c.blockAfterDays && (
+                <p className="danger" role="status">
+                  {t(
+                    'Credit paused until the overdue principal is cleared.',
+                    'గడువు దాటిన అసలు బకాయి చెల్లించే వరకు అరువు ఆగింది.',
+                  )}
+                </p>
+              )}
+              {admin && c.loginLinked === false && (owner || c.phone) && (
+                <>
+                  <small>
+                    {t(
+                      'Ask the customer to register and verify this mobile number before linking.',
+                      'జత చేసే ముందు కస్టమర్ ఈ నంబర్ నమోదు చేసి ధృవీకరించాలి.',
+                    )}
+                  </small>
+                  <button
+                    disabled={busy}
+                    onClick={async () => {
+                      const phone =
+                        c.phone ||
+                        stationPhone(
+                          prompt(t('Verified customer phone number', 'ధృవీకరించిన ఖాతాదారు ఫోన్ నంబర్')) || '',
+                        );
+                      if (!phone) return;
+                      if (
+                        confirm(
+                          [t('Link verified customer?', 'ధృవీకరించిన ఖాతాదారుని జత చేయాలా?'), c.name, phone].join('\n'),
+                        )
+                      ) {
+                        await run(c.phone ? 'link' : 'link_paper_phone', {
+                          role: 'CUSTOMER',
+                          phone,
+                          customerId: c.id,
+                        });
+                      }
+                    }}
+                  >
+                    {t('Link verified customer', 'ధృవీకరించిన ఖాతాదారుని జత చేయండి')}
+                  </button>
+                </>
+              )}
+              {owner && (
+                <button onClick={() => go('form', 'adjust_principal', c.id)}>
+                  {t('Adjust outstanding principal', 'బకాయి అసలు సరిచేయండి')}
+                </button>
+              )}
+            </section>
+            {adjustments.length > 0 && (
+              <section className="panel stack">
+                <h2>{t('Principal adjustments', 'అసలు సవరణలు')}</h2>
+                {adjustments.map((item) => (
+                  <div className="inset" key={item.id}>
+                    <b>
+                      {item.delta > 0 ? '+' : ''}
+                      {money(item.delta)}
+                    </b>
+                    <small>{formatDate(item.at, lang, s.timeZone)}</small>
+                    <p>{item.reason}</p>
+                  </div>
+                ))}
+              </section>
+            )}
             {latest && p && (
               <section className="panel stack">
                 <div className="between">
@@ -287,23 +383,44 @@ export function Account() {
                 </button>
               </div>
               {drivers.map((d) => (
-                <div key={d.id} className="between">
-                  <b>{d.name}</b>
-                  <button
-                    disabled={busy}
-                    onClick={async () => {
-                      if (
-                        confirm(
-                          d.active
-                            ? t('Disable driver and revoke their QR?', 'డ్రైవర్, QR రద్దు చేయాలా?')
-                            : t('Reactivate driver?', 'డ్రైవర్‌ను ప్రారంభించాలా?'),
+                <div key={d.id} className="driver-row">
+                  <h3>
+                    <Truck />
+                    {d.name}
+                  </h3>
+                  <small>
+                    {t('Per fill', 'ఒక్కసారి')} ·{' '}
+                    {d.transactionLimit == null ? t('No cap', 'పరిమితి లేదు') : money(d.transactionLimit)}
+                    {' · '}
+                    {t('Daily', 'రోజుకు')} ·{' '}
+                    {d.dailyLimit == null ? t('No cap', 'పరిమితి లేదు') : money(d.dailyLimit)}
+                  </small>
+                  <div className="inline">
+                    <button onClick={() => go('form', 'driver_limits', d.id)}>
+                      {t('Edit limits', 'పరిమితులు మార్చండి')}
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        if (
+                          confirm(
+                            d.active
+                              ? t(
+                                  'Disable this driver, revoke their QR and cancel unused approvals?',
+                                  'డ్రైవర్‌ను నిలిపి QR, వాడని అనుమతులు రద్దు చేయాలా?',
+                                )
+                              : t('Reactivate driver?', 'డ్రైవర్‌ను ప్రారంభించాలా?'),
+                          )
                         )
-                      )
-                        await run('toggle_driver', { id: d.id, active: !d.active });
-                    }}
-                  >
-                    {d.active ? t('Disable', 'నిలిపివేయి') : t('Enable', 'ప్రారంభించు')}
-                  </button>
+                          await run('toggle_driver', {
+                            id: d.id,
+                            active: !d.active,
+                          });
+                      }}
+                    >
+                      {d.active ? t('Disable', 'నిలిపివేయి') : t('Enable', 'ప్రారంభించు')}
+                    </button>
+                  </div>
                 </div>
               ))}
               <p className="note">
@@ -324,6 +441,157 @@ export function Account() {
   );
 }
 
+function CreditLimit({ account }: { account: Customer }) {
+  const { t } = useApp();
+  const [edit, change] = useState({
+    target: false,
+    text: decimal(account.limit),
+  });
+  const used = account.limit - account.available;
+  const value = scaled(edit.text);
+  const limit = value == null ? null : edit.target ? used + value : value;
+  const valid = limit != null && limit >= used && limit <= 100_000_000_000;
+  return (
+    <>
+      <label>
+        {t('Credit limit (₹)', 'పరిమితి (₹)')}
+        <input
+          name="limit"
+          required
+          data-scale="2"
+          inputMode="decimal"
+          maxLength={14}
+          value={edit.target ? (limit == null ? '' : decimal(limit)) : edit.text}
+          onChange={(e) => change({ target: false, text: e.target.value })}
+        />
+      </label>
+      <label>
+        {t('Available credit (₹)', 'అందుబాటులో ఉండాల్సిన మొత్తం (₹)')}
+        <input
+          name={edit.target ? 'targetAvailable' : undefined}
+          required
+          inputMode="decimal"
+          data-scale="2"
+          maxLength={14}
+          value={edit.target ? edit.text : limit == null || limit < used ? '' : decimal(limit - used)}
+          onChange={(e) => change({ target: true, text: e.target.value })}
+        />
+      </label>
+      {!valid && (
+        <p className="danger" role="alert">
+          {t(
+            'Set the limit between ' + money(used) + ' and ' + money(100_000_000_000) + '.',
+            'పరిమితి ' + money(used) + ' నుంచి ' + money(100_000_000_000) + ' వరకు ఉండాలి.',
+          )}
+        </p>
+      )}
+      <Help>
+        {t(
+          'Edit either amount. The limit includes ' +
+            money(used) +
+            ' in principal and reserved fuel. Use Record payment to reduce actual debt.',
+          'ఏ మొత్తాన్నైనా మార్చవచ్చు. పరిమితిలో అసలు, రిజర్వు మొత్తం ' + money(used) + ' ఉన్నాయి. బకాయి తగ్గించడానికి చెల్లింపు నమోదు చేయండి.',
+        )}
+      </Help>
+    </>
+  );
+}
+
+function Adjustment({ account }: { account: Customer }) {
+  const { t, run, back, busy } = useApp();
+  const [amount, setAmount] = useState(decimal(account.principal));
+  const [reason, setReason] = useState('');
+  const principal = scaled(amount);
+  const max = account.principal + account.available;
+  const delta = principal == null ? 0 : principal - account.principal;
+  const valid = principal !== null && principal <= max && delta !== 0 && reason.trim().length >= 5;
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!valid || busy || principal == null) return;
+    if (
+      !confirm(
+        [
+          account.name,
+          t('New principal', 'కొత్త అసలు') + ' ' + money(principal),
+          t('Change', 'మార్పు') + ' ' + (delta > 0 ? '+' : '') + money(delta),
+          reason.trim(),
+          t('Adjust without recording any payment?', 'చెల్లింపు నమోదు చేయకుండా సవరించాలా?'),
+        ].join('\n'),
+      )
+    )
+      return;
+    if (
+      await run('adjust_principal', {
+        customerId: account.id,
+        expectedPrincipal: account.principal,
+        principal,
+        reason: reason.trim(),
+      })
+    )
+      back();
+  }
+  return (
+    <div className="narrow">
+      <PageTitle title={t('Adjust outstanding principal', 'బకాయి అసలు సరిచేయండి')} />
+      <form className="panel stack" onSubmit={save}>
+        <h2>{account.name}</h2>
+        <Help>
+          {t(
+            'Use only for a balance correction. Adjustments are recorded in history and do not count as collections. Record any payment separately.',
+            'బకాయి సవరణ కోసం మాత్రమే. సవరణ చరిత్రలో కనిపిస్తుంది. ఇది వసూలుగా లెక్కించబడదు. చెల్లింపును వేరుగా నమోదు చేయండి.',
+          )}
+        </Help>
+        <Pairs
+          rows={[
+            [t('Current principal', 'ప్రస్తుత అసలు'), money(account.principal)],
+            [t('Interest due', 'వడ్డీ బకాయి'), money(account.interest)],
+          ]}
+        />
+        <label>
+          {t('New principal (₹)', 'కొత్త అసలు (₹)')}
+          <input
+            required
+            maxLength={14}
+            inputMode="decimal"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+        </label>
+        {(principal === null || principal > max) && (
+          <p role="alert" className="danger">
+            {t(
+              'Enter an amount between ₹0 and ' + money(max) + '.',
+              '₹0 నుంచి ' + money(max) + ' వరకు నమోదు చేయండి.',
+            )}
+          </p>
+        )}
+        {principal !== null && principal <= max && (
+          <Pairs
+            rows={[
+              [t('Change', 'మార్పు'), (delta > 0 ? '+' : '') + money(delta)],
+              [t('New total due', 'కొత్త మొత్తం బకాయి'), money(principal + account.interest)],
+              [t('New available credit', 'కొత్త అందుబాటు పరిమితి'), money(max - principal)],
+            ]}
+          />
+        )}
+        <label>
+          {t('Reason (5–160 characters)', 'కారణం (5–160 అక్షరాలు)')}
+          <input
+            required
+            minLength={5}
+            maxLength={160}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </label>
+        <button className="primary" disabled={!valid || busy}>
+          {t('Review adjustment', 'సవరణ తనిఖీ చేయండి')}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 export function BookForm() {
   const { s, route, t, busy, go, run, back, toast, owner } = useApp();
   const pay = route.view === 'repay',
@@ -336,10 +604,21 @@ export function BookForm() {
   const [method, choose] = useState('CASH'),
     [role, pick] = useState('CUSTOMER');
   const due = c ?? route.due;
-  const [paid, setPaid] = useState({ principal: '', interest: '0', amount: '', label: id ?? '' });
+  const driver = s.drivers.find((d) => d.id === id);
+  const [paid, setPaid] = useState({
+    principal: '',
+    interest: '0',
+    amount: '',
+    label: id ?? '',
+  });
+  if (action === 'adjust_principal') return c && owner ? <Adjustment account={c} /> : <Empty />;
+  if (action === 'terms' && (!c || !owner)) return <Empty />;
+  if (action === 'driver_limits' && !driver) return <Empty />;
   function paymentError(values: Payload): string {
     if (action === 'SUPPLIER_PAYMENT') {
-      const name = String(values.label || '').trim().toLowerCase();
+      const name = String(values.label || '')
+        .trim()
+        .toLowerCase();
       const balance = s.suppliers?.find((supplier) => supplier.name.toLowerCase() === name)?.due;
       const amount = Number(values.amount);
       if (balance != null && amount > balance)
@@ -349,10 +628,10 @@ export function BookForm() {
         );
     }
     if (!pay || values.principal == null || values.interest == null) return '';
-    const principal = Number(values.principal), interest = Number(values.interest);
+    const principal = Number(values.principal),
+      interest = Number(values.interest);
     const total = principal + interest;
-    if (total <= 0)
-      return t('Enter a payment greater than ₹0.', '₹0 కంటే ఎక్కువ చెల్లింపు నమోదు చేయండి.');
+    if (total <= 0) return t('Enter a payment greater than ₹0.', '₹0 కంటే ఎక్కువ చెల్లింపు నమోదు చేయండి.');
     if (!due) return '';
     const outstanding = due.principal + due.interest;
     if (total > outstanding)
@@ -382,6 +661,7 @@ export function BookForm() {
     repay: t('Record payment', 'చెల్లింపు నమోదు'),
     customer: t('New customer', 'కొత్త ఖాతాదారు'),
     driver: t('Add driver', 'డ్రైవర్‌ను జోడించు'),
+    driver_limits: t('Edit driver limits', 'డ్రైవర్ పరిమితులు మార్చండి'),
     product: t('Add nozzle', 'నాజిల్ జోడించు'),
     terms: t('Credit terms', 'అరువు నియమాలు'),
     policy: t('Manager ceiling', 'మేనేజర్ పరిమితి'),
@@ -403,7 +683,7 @@ export function BookForm() {
         data-scale={digits}
         defaultValue={v == null ? '' : decimal(v, digits)}
         {...((pay && (key === 'principal' || key === 'interest')) ||
-          (action === 'SUPPLIER_PAYMENT' && key === 'amount')
+        (action === 'SUPPLIER_PAYMENT' && key === 'amount')
           ? {
               'aria-describedby': problem ? 'payment-error' : undefined,
               onChange: (event) => setPaid({ ...paid, [key]: event.target.value }),
@@ -448,15 +728,52 @@ export function BookForm() {
       }
       if (!value) continue;
       const n = field.dataset.scale;
-      const data = n == null ? value : scaled(value, Number(n));
+      const data =
+        field.name === 'phone' ? stationPhone(value) : n == null ? value : scaled(value, Number(n));
       if (data == null) {
         field.focus();
-        toast(t('Enter a valid amount or quantity.', 'సరైన మొత్తం లేదా పరిమాణం నమోదు చేయండి.'), true);
+        toast(
+          field.name === 'phone'
+            ? t('Enter 10 digits or include the country code with +.', '10 అంకెలు లేదా +తో దేశం కోడ్ నమోదు చేయండి.')
+            : t('Enter a valid amount or quantity.', 'సరైన మొత్తం లేదా పరిమాణం నమోదు చేయండి.'),
+          true,
+        );
         return;
       }
       payload[field.name] = data;
     }
     if (entry) payload.kind = action;
+    if (action === 'terms' && c) {
+      payload.blockAfterDays ??= null;
+      payload.overdueReminders = payload.overdueReminders === 'yes';
+      if (
+        Number(payload.limit) < c.limit - c.available ||
+        Number(payload.limit) > 100_000_000_000 ||
+        Number(payload.rateBps) > 10000 ||
+        Number(payload.dueDays) > 3650 ||
+        Number(payload.graceDays) > 3650 ||
+        Number(payload.blockAfterDays) > 3650
+      ) {
+        toast(
+          t(
+            'Cover outstanding principal and reservations. Use 0–100% and 0–3,650 days.',
+            'బకాయి అసలు, రిజర్వులకు పరిమితి సరిపోవాలి. 0–100%, 0–3,650 రోజులు నమోదు చేయండి.',
+          ),
+          true,
+        );
+        return;
+      }
+    }
+    if (action === 'driver' || action === 'driver_limits') {
+      if (action === 'driver_limits') payload.id = id;
+      for (const key of ['transactionLimit', 'dailyLimit']) {
+        if (Number(payload[key]) > 100_000_000_000) {
+          toast(t('Maximum limit is ' + money(100_000_000_000), 'గరిష్ఠ పరిమితి ' + money(100_000_000_000)), true);
+          return;
+        }
+        if (action === 'driver_limits') payload[key] ??= null;
+      }
+    }
     const warning = paymentError(payload);
     if (warning) {
       toast(warning, true);
@@ -471,7 +788,7 @@ export function BookForm() {
         : Number(payload.amount ?? payload.cash);
       const details =
         action === 'link'
-          ? [label(t, role), payload.phone]
+          ? [s.station, label(t, role), payload.name, payload.phone]
           : action === 'PURCHASE'
             ? [payload.label, litres(Number(payload.volume)), money(amount)]
             : action === 'close_shift'
@@ -520,11 +837,31 @@ export function BookForm() {
             {phone}
           </>
         )}
-        {['terms', 'customer', 'policy'].includes(action) && limit}
-        {action === 'driver' && (
+        {['customer', 'policy'].includes(action) && limit}
+        {action === 'terms' && c && <CreditLimit account={c} />}
+        {['driver', 'driver_limits'].includes(action) && (
           <>
-            {input('transactionLimit', t('Per fill limit (₹)', 'ఒక్కసారి పరిమితి (₹)'), 2, undefined, true)}
-            {input('dailyLimit', t('Daily limit (₹)', 'రోజువారీ పరిమితి (₹)'), 2, undefined, true)}
+            {driver && <h2>{driver.name}</h2>}
+            {input(
+              'transactionLimit',
+              t('Per fill limit (₹)', 'ఒక్కసారి పరిమితి (₹)'),
+              2,
+              driver?.transactionLimit ?? undefined,
+              true,
+            )}
+            {input(
+              'dailyLimit',
+              t('Daily limit (₹)', 'రోజువారీ పరిమితి (₹)'),
+              2,
+              driver?.dailyLimit ?? undefined,
+              true,
+            )}
+            <Help>
+              {t(
+                'Leave a limit blank for no cap. ₹0 blocks spending. Customer approval is always required.',
+                'పరిమితి వద్దంటే ఖాళీగా ఉంచండి. ₹0 వాడకాన్ని ఆపుతుంది. ఖాతాదారు అనుమతి తప్పనిసరి.',
+              )}
+            </Help>
           </>
         )}
         {action === 'terms' && (
@@ -532,6 +869,26 @@ export function BookForm() {
             {input('rateBps', t('Annual interest (%)', 'వార్షిక వడ్డీ (%)'), 2, c?.rateBps)}
             {input('dueDays', t('Due after (days)', 'గడువు రోజులు'), 0, c?.dueDays)}
             {input('graceDays', t('Grace days', 'మినహాయింపు రోజులు'), 0, c?.graceDays)}
+            {input(
+              'blockAfterDays',
+              t('Pause credit after overdue days', 'గడువు దాటిన ఎన్ని రోజులకు అరువు ఆపాలి'),
+              0,
+              c?.blockAfterDays ?? undefined,
+              true,
+            )}
+            <small>
+              {t(
+                'Leave blank to keep credit open. Enter 0 to pause it on the first overdue day. Repayments stay open.',
+                'ఆపకూడదంటే ఖాళీగా వదిలేయండి. గడువు దాటిన మొదటి రోజే ఆపాలంటే 0 ఇవ్వండి. చెల్లింపులు ఎప్పుడైనా చేయవచ్చు.',
+              )}
+            </small>
+            <label>
+              {t('Overdue reminders', 'బకాయి గుర్తుచూపులు')}
+              <select name="overdueReminders" defaultValue={c?.overdueReminders === false ? 'no' : 'yes'}>
+                <option value="yes">{t('Weekly with customer consent', 'ఖాతాదారు అనుమతితో వారానికోసారి')}</option>
+                <option value="no">{t('Off', 'ఆఫ్')}</option>
+              </select>
+            </label>
             <Help>
               {t('Interest and grace changes apply from tomorrow.', 'వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి అమలవుతాయి.')}
             </Help>
@@ -642,7 +999,11 @@ export function BookForm() {
                 maxLength={200}
                 required
                 defaultValue={action === 'SUPPLIER_PAYMENT' ? id : ''}
-                onChange={action === 'SUPPLIER_PAYMENT' ? (e) => setPaid({ ...paid, label: e.target.value }) : undefined}
+                onChange={
+                  action === 'SUPPLIER_PAYMENT'
+                    ? (e) => setPaid({ ...paid, label: e.target.value })
+                    : undefined
+                }
               />
             </label>
             {action !== 'DISPUTE' && input('amount', t('Amount (₹)', 'మొత్తం (₹)'), 2)}

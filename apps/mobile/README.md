@@ -30,6 +30,19 @@ Codes work only within this demo session. Restarting the app clears them. Never 
 
 The demo uses separate illustrative station totals and a few recent bills. It is a training aid. It does not model every server constraint, authorization, interest calculation or identity operation.
 
+## Practice a customer-approved fill
+
+Use a fresh demo session. Only a customer can approve a credit purchase.
+
+1. As **Customer**, select **Approve a future fill**. Choose Arjun Rao, nozzle D2, `AP 16 AB 3333`, ₹500 and 60 minutes. Confirm and privately save the one-time code. The approved maximum is reserved immediately.
+2. As **Attendant**, choose **Scan QR for credit sale** and **Use sample driver**. Select the approved D2 fill. For a phone-free test, use **Use a one-time code** instead, with the sample customer's number `+12025550123` and the saved code. The station must be online in a connected build.
+3. Type the exact plate and confirm. Bill 5 L at ₹96/L. The resulting ₹480 bill releases ₹20 of unused credit. Reusing the code or approval must fail.
+4. For a second trial, let an unused approval expire or cancel it in **Fills**. Replacing a driver QR leaves advance approvals intact. Disabling the driver cancels their unused approvals.
+
+In **Accounts**, customers manage their own drivers. Managers and owners manage station customers' drivers. **Edit driver limits** takes a per-fill and daily cap. Leave a cap blank for no driver-specific limit or enter zero to block. Customer credit limits still apply.
+
+Owners can edit terms, set available credit by changing the limit, or adjust principal with a reason. An adjustment appears in the account history and does not change collections. Use **Collect** when receiving a payment.
+
 ## Connect to a prepared development station
 
 Supply a local file outside version control. The following values are client configuration only. Never put a service key, WhatsApp credential or Firebase private key in a client build.
@@ -47,7 +60,17 @@ Supply a local file outside version control. The following values are client con
 flutter run --dart-define-from-file=/path/to/local-settings.json
 ```
 
-Apply the reviewed station schema and provision an owner in the development environment first. See [the RPC guide](../../docs/app-api.md). Invalid or incomplete client settings fail closed. Password login uses the platform credential store for sessions. Phone verification and password recovery require the configured Supabase delivery hook. A verified phone must also be linked to its station identity.
+Apply the reviewed station schema, including the `station_access` migration, and provision an owner in the development environment first. See [the RPC guide](../../docs/app-api.md). Invalid or incomplete client settings fail closed. Password login uses the platform credential store for sessions.
+
+### Sign in and assign roles
+
+1. Sign in with an existing phone number or email and password. A 10-digit phone number defaults to India. Use the international prefix for other countries. Only offline training builds offer a role picker. The server chooses the role associated with the signed-in user and station.
+2. **First sign-in** verifies a phone and can create an Auth user. **Forgot password?** requests a code for an existing phone only. Both require a configured delivery hook. Use the non-delivering fixture during development. Set a password before using the station. The intermediate OTP session stays in memory. Email-only accounts require administrator assistance with recovery.
+3. **Station access needed** means the signed-in user has no current permission for that station. An owner or manager can use **Accounts → Link user** to match a verified number to an existing customer or driver. Only the owner can link a manager or attendant. Check the station, role and phone number before confirming. The user can then tap **Retry**.
+4. The owner can open **Menu → Station access** to find a member by name, role or last four phone digits and pause or restore access. Finish open shifts and active fills before pausing. Relevant pending requests, unused approvals and QR codes are cancelled. Restoring access preserves the role and history. The user must issue a new QR and re-enable notifications if needed. A customer’s driver permission remains a separate control.
+5. When assigned to multiple stations, use **Menu → Switch station**. Sign out before handing the device to another person.
+
+The app hides connected station screens in the background and checks membership on resume. While visible it rechecks permissions every 30 seconds, including during forms and receipt viewing. A denied check clears the snapshot and closes station screens. The database still checks each command independently.
 
 The app refreshes when resumed and supports pull to refresh. Active approval screens refresh periodically in the foreground. Receipts are generated on demand and may be saved or shared through the operating system. Payment records confirm settlement already received. No transfer is initiated. Confirm activity after any uncertain network result before issuing another charge. A matching retry reuses the command key during that session. Account and activity screens cover the server snapshot, up to 300 recent rows per activity collection. Use the server ledger for reconciliation.
 
@@ -65,7 +88,8 @@ Android testing needs the Android SDK and a device with Google Play services for
 dart format --set-exit-if-changed lib test
 dart analyze
 flutter test
+flutter test test/connected_test.dart
 flutter test --dart-define=BUNKWISE_CAPTURE=true test/station_test.dart
 ```
 
-The optional last command captures demo widget screens under `build/review/`. These images are generated locally, without a live database.
+The connected tests use the Supabase Dart client with a simulated HTTP transport. They cover the five roles, role changes, station switching, blocked access, owner controls, manager linking, phone setup and recovery. They do not exercise a deployed database, device storage or real delivery. The optional last command captures demo widget screens under `build/review/`. These images are generated locally, without a live database.

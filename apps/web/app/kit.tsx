@@ -11,6 +11,8 @@ export const tr =
     lang === 'te' ? te : en;
 export type View =
   | 'home'
+  | 'paper'
+  | 'creditBooks'
   | 'sales'
   | 'accounts'
   | 'account'
@@ -20,6 +22,7 @@ export type View =
   | 'sale'
   | 'scan'
   | 'fill'
+  | 'advance'
   | 'request'
   | 'requests'
   | 'receipt'

@@ -1,6 +1,7 @@
 import '@fontsource-variable/noto-sans-telugu';
 import './styles.css';
 import './compact.css';
+import './register.css';
 export const metadata = {
   title: 'Bunkwise • Fuel station',
   description: 'Sales, credit accounts and station operations',

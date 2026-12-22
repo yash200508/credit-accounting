@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import http.client
+import json
 import os
 from pathlib import Path
 import re
@@ -65,14 +67,60 @@ def schema(conn):
         tables.setdefault((ns, table), {})[name] = dtype
     for table in ("ledger_transactions", "ledger_entries"):
         require(("public", table) in tables, "Missing ledger")
-    # Restore linkage only. Password hashes, refresh tokens and OTPs are excluded.
+    # Restore linkage and lifecycle evidence only. Never retain password hashes,
+    # refresh tokens or OTPs. A disabled user must not look active after restore.
     tables["auth", "users"] = dict(id="uuid", email="varchar", phone="text", created_at="timestamptz",
                                     updated_at="timestamptz")
+    for name, in conn.execute("""
+        select attname from pg_attribute where attrelid='auth.users'::regclass and not attisdropped
+        and attname in ('deleted_at','banned_until','phone_confirmed_at','email_confirmed_at')
+        order by attname
+    """):
+        tables["auth", "users"][name] = "timestamptz"
     return tables
 
 
 def column_list(fields):
     return sql.SQL(",").join(map(sql.Identifier, fields))
+
+
+def sequences(conn):
+    """Save high-water marks too, including numbers already consumed by deleted rows."""
+    result = []
+    for ns, name, owner, field in conn.execute("""
+        select n.nspname, s.relname, t.relname, a.attname
+        from pg_class s join pg_namespace n on n.oid=s.relnamespace
+        left join pg_depend d on d.classid='pg_class'::regclass and d.objid=s.oid
+            and d.refclassid='pg_class'::regclass and d.deptype in ('a','i')
+        left join pg_class t on t.oid=d.refobjid
+        left join pg_attribute a on a.attrelid=t.oid and a.attnum=d.refobjsubid
+        where s.relkind='S' and n.nspname in ('public','app_private')
+        order by 1,2
+    """):
+        value, called = conn.execute(sql.SQL("select last_value,is_called from {}").format(
+            sql.Identifier(ns, name))).fetchone()
+        result.append(dict(schema=ns, name=name, table=owner, column=field, value=value, called=called))
+    return result
+
+
+def balances(conn):
+    """Hash the per-account financial controls in the same snapshot as the CSV."""
+    if not conn.execute("select to_regprocedure('app_private.calculate_credit_account_obligations(uuid)')"
+                        " is not null").fetchone()[0]:
+        return None
+    rows = conn.execute("""
+        select a.id::text, b.outstanding_principal_paise, b.outstanding_interest_paise,
+               b.available_credit_paise, b.credit_limit_paise
+        from public.credit_accounts a cross join lateral
+             app_private.calculate_credit_account_obligations(a.id) b order by a.id
+    """).fetchall()
+    require(len(rows) == conn.execute("select count(*) from public.credit_accounts").fetchone()[0],
+            "Account missing financial controls")
+    return dict(accounts=len(rows), digest=digest(rows))
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def export_tables(conn, destination, ref, hours=0, *, compare_pages=False):
@@ -87,6 +135,10 @@ def export_tables(conn, destination, ref, hours=0, *, compare_pages=False):
     archive = Bundle(destination, "delta" if hours else "database")
     archive.manifest.update(project=ref, as_of=start.isoformat(), migrations=migrations(conn),
                             since=since.isoformat() if hours else None)
+    if not hours:
+        archive.manifest.update(sequences=sequences(conn), balances=balances(conn))
+        if conn.execute("select to_regclass('storage.objects') is not null").fetchone()[0]:
+            archive.manifest["storage_inventory"] = digest([buckets(conn), objects(conn)])
     base, groups = None, {}
     if compare_pages and hours:
         latest = max(destination.glob("database-*"), default=None)
@@ -130,19 +182,38 @@ def objects(conn):
     """).fetchall()
 
 
+def buckets(conn):
+    return [row[0] for row in conn.execute(
+        "select json_build_object('id',id, 'name',name,'public',public,'file_size_limit',file_size_limit,"
+        "'allowed_mime_types',allowed_mime_types) from storage.buckets order by id")]
+
+
+def validate_scan(name, size, mimetype, fingerprint):
+    suffix = {"image/jpeg": "jpg", "application/pdf": "pdf", "image/png": "png"}.get(mimetype)
+    station, _, filename = name.partition("/")
+    require(suffix and 0 < size <= 10485760 and
+            re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", station) and
+            filename == f"{fingerprint}.{suffix}", "Register scan path, size, type or checksum mismatch")
+
+
+def object_body(body, fingerprint):
+    while chunk := body.read(128 * 1024):
+        fingerprint.update(chunk)
+        yield chunk
+
+
 def export_storage(conn, destination, ref):
     require(re.fullmatch(r"[a-z0-9]{20}", ref), "Unexpected project")
     conn.execute("set transaction read only")
     conn.execute("set local row_security=off")
     archive = Bundle(destination, "storage")
-    archive.manifest.update(project=ref, buckets=[row[0] for row in conn.execute(
-        "select json_build_object('id',id, 'name',name,'public',public,'file_size_limit',file_size_limit,"
-        "'allowed_mime_types',allowed_mime_types) from storage.buckets order by id")])
+    archive.manifest.update(project=ref, buckets=buckets(conn))
     key = os.environ["BUNK_STORAGE_API_KEY"]
     headers = {"apikey": key, "Accept-Encoding": "identity"}
     if not key.startswith("sb_secret_"):
         headers["Authorization"] = "Bearer " + key
     inventory = objects(conn)
+    archive.manifest["storage_inventory"] = digest([archive.manifest["buckets"], inventory])
     for bucket, name, version, size, mimetype, etag, owner_id, metadata in inventory:
         require(bucket not in ("", ".", "..") and "/" not in bucket and
                 all(part not in ("", ".", "..") for part in name.split("/")), "Invalid storage path")
@@ -155,14 +226,30 @@ def export_storage(conn, destination, ref):
             require(body.status == 200, "Object download failed")
             if etag and body.getheader("ETag"):
                 require(etag.strip('"') == body.getheader("ETag").strip('"'), "Object changed")
-            record = archive.add(iter(lambda: body.read(128 * 1024), b""), bucket=bucket,
-                                 name=name, version=version, mimetype=mimetype, owner_id=owner_id,
+            fingerprint = hashlib.sha256()
+            record = archive.add(object_body(body, fingerprint), bucket=bucket,
+                                 name=name, version=version, mimetype=mimetype, owner_id=owner_id, etag=etag,
                                  user_metadata=metadata)
             require(record["size"] == size, "Object size mismatch")
+            if bucket == "station-register":
+                validate_scan(name, size, mimetype, fingerprint.hexdigest())
         finally:
             https.close()
-    require(objects(conn) == inventory, "Inventory changed during backup, rerun")
+    require(objects(conn) == inventory and buckets(conn) == archive.manifest["buckets"],
+            "Inventory changed during backup, rerun")
     return archive.finish()
+
+
+def validate_ledger(conn, tx, entries):
+    invalid = conn.execute(sql.SQL("""
+        select 1 from {tx} t full join {entries} e on e.transaction_id=t.id
+        group by t.id, t.amount_paise
+        having t.id is null or count(e.id)<2
+            or coalesce(sum(e.amount_paise) filter(where e.direction='DEBIT'), 0) <> t.amount_paise
+            or coalesce(sum(e.amount_paise) filter(where e.direction='CREDIT'), 0) <> t.amount_paise
+        limit 1
+    """).format(tx=tx, entries=entries)).fetchone()
+    require(not invalid, "Ledger verification failed")
 
 
 def drill(conn, folder, secret):
@@ -187,16 +274,7 @@ def drill(conn, folder, secret):
                         copy.write(block)
                 require(cur.rowcount == record["rows"], "Row count mismatch")
         require(aliases.keys() == tables.keys(), "Incomplete table inventory")
-        invalid = conn.execute(sql.SQL("""
-            select 1 from {tx} t full join {entries} e on e.transaction_id=t.id
-            group by t.id, t.amount_paise
-            having t.id is null or count(e.id)<2
-                or coalesce(sum(e.amount_paise) filter(where e.direction='DEBIT'), 0) <> t.amount_paise
-                or coalesce(sum(e.amount_paise) filter(where e.direction='CREDIT'), 0) <> t.amount_paise
-            limit 1
-        """).format(tx=aliases["public", "ledger_transactions"],
-                      entries=aliases["public", "ledger_entries"])).fetchone()
-        require(not invalid, "Ledger verification failed")
+        validate_ledger(conn, aliases["public", "ledger_transactions"], aliases["public", "ledger_entries"])
         return len(aliases)
     finally:
         conn.rollback()

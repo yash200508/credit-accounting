@@ -47,6 +47,40 @@ To verify the actual PostgreSQL adapter, set `BUNK_TEST_PG_PORT` and `BUNK_TEST_
 deno run --cached-only --allow-net=127.0.0.1 --allow-read=../migrations --allow-env tests/worker.integration.ts
 ```
 
+## Automatic reminders on a station PC
+
+The optional [Windows scheduler](../scripts/ops/notify.py) works with the existing dispatch Edge Function. Run the offline plan first. No task, message or credential is created during the plan. Use a dedicated Windows account on a trusted computer that stays awake, signed in and online throughout operations. A locked screen is fine. While that computer is off, asleep or signed out, dispatch stops. Use a separate scheduler for each approved environment and never point a test task at the station database.
+
+1. Finish the provider and worker setup below. Use a dedicated dispatch secret for this project. Only run one scheduler per project. It processes **all enabled notification types**, including paid WhatsApp templates. Cost alerts do not stop spending.
+2. In **Accounts → Credit terms**, the owner enables overdue reminders for the relevant customer. The customer needs a verified phone, a linked login and WhatsApp consent. The server rechecks both account settings and recipient consent. Reminders cover overdue principal and are limited to one per ISO week. Credit blocking is a separate setting.
+3. Use a regular Windows terminal with Python 3.11 or later, including `pythonw.exe`. Run these commands from the repository root. Replace the sample reference with the reviewed 20-character project reference. The installer accepts a Supabase project reference only.
+
+```powershell
+$ref = 'aaaaaaaaaaaaaaaaaaaa'
+python scripts/ops/notify.py plan --project $ref
+python -m unittest discover -s scripts/ops -p test_notify.py -v
+```
+
+4. Only after the operator approves scheduled deliveries and their cost, install the task. Enter the same `NOTIFICATION_DISPATCH_SECRET` as the reviewed Edge Function when the hidden prompt appears. Keep it out of command lines, source files and chat. It must be 32–512 printable ASCII characters without spaces. The installer uses [Windows user-scoped encryption](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) and installs a copy of the runner under `%LOCALAPPDATA%\Bunkwise\Notifications\<project>`. Anyone with access to that Windows account can use its credentials.
+
+```powershell
+python scripts/ops/notify.py install --project $ref --approve-project $ref
+```
+
+5. Check the [Task Scheduler](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks-create) entry `Bunkwise-notifications-<project>` and run the status check after two minutes. The job dispatches each minute and requests the daily sweep at the first tick from **08:00 India time**. It retries a missed sweep later that day. The server deduplicates reminders. A later sweep also handles queue retention.
+
+```powershell
+python scripts/ops/notify.py status --project $ref
+```
+
+An exit code of zero requires a recently successful tick with WhatsApp active, and a completed sweep once due. Monitor nonzero task exits, a missing heartbeat after three minutes, and the stored `lastIssue`. A successful dispatch can mean zero jobs were waiting. It does not prove delivery to a handset. Compare provider receipts and the test customer's account before releasing a station. The scheduler records only timestamps and status categories. For `unknown` or a connection timeout, reconcile against the provider before considering any resend. The scheduler never replays a claimed message directly.
+
+Uninstall to stop this task, rotate the dispatch secret, or update the local copy. It removes the local credential, task and health file. Already claimed messages may finish. Disable the provider switches separately if stopping all deliveries. Reinstall only with the intended secret and reviewed runner version.
+
+```powershell
+python scripts/ops/notify.py uninstall --project $ref --approve-project $ref
+```
+
 ## Activation after review
 
 1. Use an isolated development project. Create a dedicated database login with no bypass privileges, no inherited application roles and a unique random password. Give it only `USAGE` on schema `app_private` and `EXECUTE` on `app_private.notification_worker(text,jsonb)`. No public service-role RPC or table grants are needed. Verify this login via a TLS connection to the pooler. Keep the URL in the Edge secret `BUNK_NOTIFICATION_DATABASE_URL`. The adapter requires certificate verification. Do not use the default database administrator.

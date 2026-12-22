@@ -13,6 +13,37 @@ env:
   SUPABASE_CLI_VERSION: 2.109.1
 
 jobs:
+  recovery:
+    name: Rebuild and reconcile an encrypted synthetic station
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The restore checks require PostgreSQL itself to see loopback. With a
+    # published Docker port it sees a bridge address and refuses the drill.
+    env:
+      BUNK_DRILL_PORT: '55437'
+      BUNK_DRILL_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install recovery dependencies and prepare local fixture roles
+        run: |
+          python -m pip install -r scripts/ops/requirements.txt
+          docker run -d --name station-recovery --network host -e POSTGRES_PASSWORD="$BUNK_DRILL_PASSWORD" \
+            postgres:17 -c listen_addresses=127.0.0.1 -c port="$BUNK_DRILL_PORT"
+          for i in {1..60}; do
+            if pg_isready -h 127.0.0.1 -p "$BUNK_DRILL_PORT" -U postgres; then break; fi
+            sleep 1
+          done
+          PGPASSWORD="$BUNK_DRILL_PASSWORD" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$BUNK_DRILL_PORT" -U postgres \
+            -c 'create role anon; create role authenticated; create role service_role;'
+      - name: Test encryption, tamper checks, legacy comparison and full recovery
+        run: python -m unittest discover -s scripts/ops -v
+      - name: Stop disposable recovery database
+        if: always()
+        run: docker stop station-recovery
+
   database:
     name: Reset, pgTAP, concurrency, lint, and hygiene
     runs-on: ubuntu-latest
@@ -37,6 +68,9 @@ jobs:
       - name: Check repository hygiene
         run: python scripts/check_repository_hygiene.py
 
+      - name: Install local Storage recovery dependencies
+        run: python -m pip install -r scripts/ops/requirements.txt
+
       - name: Verify pinned Supabase CLI
         run: npx --yes supabase@${SUPABASE_CLI_VERSION} --version
 
@@ -44,7 +78,7 @@ jobs:
         run: python scripts/verify_local_station.py --configure-local-phones
 
       - name: Start local Supabase
-        run: npx --yes supabase@${SUPABASE_CLI_VERSION} start
+        run: npx --yes supabase@${SUPABASE_CLI_VERSION} start > /dev/null
 
       - name: Rebuild database from migrations and fake seed
         run: npx --yes supabase@${SUPABASE_CLI_VERSION} db reset --local
@@ -83,13 +117,25 @@ jobs:
           npx --yes deno@2.9.9 run --frozen --allow-env --allow-net=127.0.0.1:54322 tests/worker.integration.ts
 
       - name: Check local phone login, recovery, station writes, role isolation and private photos
+        id: station
         if: ${{ !cancelled() && steps.schema_lint.outcome == 'success' }}
         run: |
           set -euo pipefail
           npx --yes supabase@${SUPABASE_CLI_VERSION} status -o json | python scripts/verify_local_station.py
 
-      - name: Capture local container logs after failure
-        if: failure()
+      - name: Verify connected browser sessions and station workflows with disposable accounts
+        if: ${{ !cancelled() && steps.station.outcome == 'success' }}
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          npm install --global bun@1.4.4
+          (cd apps/web && bun install --frozen-lockfile)
+          npx --yes supabase@${SUPABASE_CLI_VERSION} status -o json | python scripts/verify_connected_web.py
+
+      # Once sign-in tests start the container logs may contain authentication data.
+      - name: Capture local container logs before authentication tests only
+        if: failure() && steps.station.outcome == 'skipped'
         shell: bash
         run: |
           docker ps -a --filter "label=com.supabase.cli.project=credit-accounting-phase1-local-gamid"

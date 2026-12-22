@@ -1,5 +1,15 @@
 # Backup and Restore
 
+## Current station pilot
+
+Follow the [station operations guide](operations-pilot.md#monthly-recovery) for
+encrypted database, file and incremental exports. It describes the disposable
+rebuild, the five-role test and the separate checks required at cutover. Keep
+the test and business stations on different project references, drives or
+restricted prefixes, credentials and recovery keys.
+
+## Earlier development rehearsal
+
 Phase 2E uses one development-only logical backup procedure. The proposed
 Free/Nano project has no managed backup or PITR entitlement, and neither is
 enabled. Backups go only to ignored `.local-backups/`, are checksummed and

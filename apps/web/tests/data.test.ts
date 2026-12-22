@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { decimal, expireRequests, litres, money, scaled, vehicleNumber } from '../app/data';
+import { decimal, expireRequests, litres, money, scaled, vehicleNumber, stationPhone } from '../app/data';
 import { Demo } from '../app/demo';
 import { message, passwordRejection, validNewPassword } from '../app/auth';
 import { tr } from '../app/kit';
@@ -8,6 +8,32 @@ const time = Date.parse('2026-12-18T17:45:00+05:30');
 function station() {
   return new Demo('OWNER', () => time);
 }
+test('sign-in and linking normalize phone numbers identically', () => {
+  expect(stationPhone('98765 43210')).toBe('+919876543210');
+  expect(stationPhone('+91 (98765) 43210')).toBe('+919876543210');
+  expect(stationPhone('+1-202-555-0107')).toBe('+12025550107');
+  for (const v of ['', '+012345678', '9876abc210', '12345', '1234567890123', '+919876543210#'])
+    expect(stationPhone(v)).toBeNull();
+});
+test('only the owner can pause access, without orphaning an open shift', async () => {
+  const demo = station();
+  const params = { id: 'demo-MANAGER', active: false, key: 'pause-manager' };
+  await expect(demo.call('set_access', { ...params, id: 'demo-ATTENDANT' })).rejects.toThrow('ACCESS_BUSY');
+  demo.role = 'MANAGER';
+  expect((await demo.call('state')).accessMembers).toBeUndefined();
+  await expect(demo.call('set_access', params)).rejects.toThrow('FORBIDDEN');
+  demo.role = 'OWNER';
+  await demo.call('set_access', params);
+  expect((await demo.call('state')).team?.some((p) => p.role === 'MANAGER')).toBe(false);
+  demo.role = 'MANAGER';
+  await expect(demo.call('state')).rejects.toThrow('NO_ACCESS');
+  await expect(demo.call('sale', cash)).rejects.toThrow('NO_ACCESS');
+  demo.role = 'OWNER';
+  await demo.call('set_access', { id: params.id, active: true });
+  await demo.call('set_access', params);
+  demo.role = 'MANAGER';
+  expect((await demo.call('state')).role).toBe('MANAGER');
+});
 const cash = { productId: 'P1', nozzle: 'P1', volume: 10000, amount: 106000, method: 'CASH' };
 const credit = {
   productId: 'D2',
@@ -29,7 +55,8 @@ test('first access and recovery require 12 characters and all four character gro
     'SampleOnlya!',
     'SampleOnly11',
     'SampleOnly1 ',
-  ]) expect(validNewPassword(invalid)).toBe(false);
+  ])
+    expect(validNewPassword(invalid)).toBe(false);
   expect(passwordRejection('weak_password', tr('en'))).toContain('too weak');
   expect(passwordRejection('weak_password', tr('te'))).toContain('బలహీనంగా');
   expect(passwordRejection('same_password', tr('en'))).toContain('different');
@@ -72,8 +99,17 @@ describe('per-tab training simulation', () => {
       'BUNK_VEHICLE_INVALID',
     );
     for (const vehicle of [
-      'X', '1234567', 'AP-AB-2486', 'AP 16 AB 248', '24 BH 1234', 'AP-16-AB-2486-',
-      '-AP16AB2486', 'AP/16/AB/2486', 'AP\t16AB2486', 'AP 16 ß 2486', 'AP' + ' '.repeat(30) + '16AB2486',
+      'X',
+      '1234567',
+      'AP-AB-2486',
+      'AP 16 AB 248',
+      '24 BH 1234',
+      'AP-16-AB-2486-',
+      '-AP16AB2486',
+      'AP/16/AB/2486',
+      'AP\t16AB2486',
+      'AP 16 ß 2486',
+      'AP' + ' '.repeat(30) + '16AB2486',
     ]) {
       expect(vehicleNumber(vehicle)).toBeNull();
       await expect(d.call('request', { ...credit, token: d.driverToken, vehicle })).rejects.toThrow(
@@ -302,7 +338,11 @@ describe('per-tab training simulation', () => {
     await d.call('close_shift', { id: 'demo-shift', cash: 1830000, closing: 25225000 });
     d.role = 'MANAGER';
     const s = await d.call('state');
-    expect(s.shifts[0]).toMatchObject({ status: 'SUBMITTED', expectedCash: 1850000, expectedMeter: 25225000 });
+    expect(s.shifts[0]).toMatchObject({
+      status: 'SUBMITTED',
+      expectedCash: 1850000,
+      expectedMeter: 25225000,
+    });
     await expect(d.call('verify_shift', { id: 'demo-shift' })).rejects.toThrow('OWNER_REQUIRED');
     d.role = 'OWNER';
     await d.call('verify_shift', { id: 'demo-shift' });
@@ -329,7 +369,13 @@ describe('per-tab training simulation', () => {
     const d = station();
     const account = (await d.call('state')).customers[0];
     await d.call('policy', { limit: 10000 });
-    await d.call('terms', { customerId: account.id, limit: 2000000, rateBps: 500, dueDays: 15, graceDays: 2 });
+    await d.call('terms', {
+      customerId: account.id,
+      limit: 2000000,
+      rateBps: 500,
+      dueDays: 15,
+      graceDays: 2,
+    });
     d.role = 'CUSTOMER';
     await expect(d.call('decide', { ...initial, approve: true })).rejects.toThrow('INSUFFICIENT_CREDIT');
     const { id } = await d.call('driver', {
@@ -355,9 +401,9 @@ describe('per-tab training simulation', () => {
       amount: 1500000,
     });
     await d.call('entry', { kind: 'SUPPLIER_PAYMENT', label: 'depot', amount: 1100000 });
-    await expect(d.call('entry', { kind: 'SUPPLIER_PAYMENT', label: 'Depot', amount: 400001 })).rejects.toThrow(
-      'SUPPLIER_OVERPAYMENT',
-    );
+    await expect(
+      d.call('entry', { kind: 'SUPPLIER_PAYMENT', label: 'Depot', amount: 400001 }),
+    ).rejects.toThrow('SUPPLIER_OVERPAYMENT');
     const state = await d.call('state');
     expect(state.suppliers?.find((x) => x.name.toLowerCase() === 'depot')?.due).toBe(400000);
     expect(state.products[1].stock).toBe(3600000);

@@ -27,9 +27,17 @@ The public invoker wrapper delegates to a fixed-search-path private function. Al
 | product | Owner supplies name, nozzle, rate, opening stock and optional capacity. Capacity and stock are in millilitres. Each nozzle has its own allocation. For a shared tank, split its capacity and opening inventory among nozzles. |
 | price, policy | Owner supplies productId and rate for a price change, or limit to set manager ceiling. Ceiling starts at zero. |
 | customer | Owner or manager supplies name, phone and limit. Interest starts disabled. |
-| terms | Owner supplies customerId, limit, rateBps, dueDays and graceDays. Rate and grace apply from the next local day. |
+| terms | Owner supplies customerId, limit, rateBps, dueDays and graceDays. Optional targetAvailable must equal the new limit less current principal and reserved credit. Rate and grace apply from the next local day. |
+| adjust_principal | Owner supplies customerId, expectedPrincipal, desired principal and a reason of 5–160 characters. The previous balance must still match and outstanding plus reservations must fit within the limit. |
 | driver, toggle_driver | Customer or station administrator adds name, phone, customerId and optional transactionLimit and dailyLimit. Toggle uses id and active. |
+| driver_limits | Customer for their account, manager or owner supplies driver id and both transactionLimit and dailyLimit. Null means no separate driver cap. Zero blocks spending. |
+| preapprove | Customer chooses driverId (null for self), productId, vehicle, amount and minutes (15–1440). Returns id and a one-time code. Repeating the same command returns only the id. |
+| cancel_advance | Customer supplies the unused approval id. Releases reserved credit. |
+| find_advance | Staff supply exact account phone and one-time code, without a key. Returns matching approvals only. |
+| redeem | Staff supply id, vehicle and either a fresh QR token or phone plus code. Success starts dispensing for that staff member and shift. |
 | link | Match a confirmed Auth phone to a registered CUSTOMER or DRIVER. Owner can also assign a new MANAGER or ATTENDANT with name, phone and role. Existing memberships are never elevated. |
+| access | Read-only check with stationId and no key. Returns the current userId, role and stationId or BUNK_NO_ACCESS. |
+| set_access | Owner sends the Auth user id as id and a boolean active. The station must have no open shift or active fill for this person. The command records an audit event and replay receipt. |
 | issue_qr, revoke_qr | Customer or driver rotates or revokes their own credential. Only the initial successful issue returns the secret token. Rotate after a lost response. |
 | lookup | Staff supply token without a key. Returns a minimal account projection. |
 | request | Staff supply token, vehicle, productId and amount. |
@@ -43,7 +51,17 @@ The public invoker wrapper delegates to a fixed-search-path private function. Al
 
 `customerId` in this RPC always denotes a credit account UUID. Digital receipts record manually verified settlements. They do not initiate money transfers. Bills and journal entries are append-only. A day close blocks new posting at that station through local midnight.
 
+## Advance approvals and balances
+
+Customer approval reserves the maximum charge against both the account and driver limits. An ordinary QR lookup includes `advances` for that exact driver or account holder. Staff confirm the vehicle, use the approved nozzle, and bill actual volume at the approved rate. An active driver without a linked login can use the one-time code issued by the customer. The station must be online. The code is shown once and should be shared privately. If lost, cancel the approval and issue another. Phone number, name and registration alone never authorize a charge. Without a prior approval, the customer must sign in to authorize credit or the station may record a paid sale.
+
+An unused advance survives QR replacement and day closing until its deadline. Staff cannot redeem it while a day is closed. Suspending a driver or an account cancels unused grants. Redemption rechecks limits and eligibility under the station lock. An in-progress fill holds its reservation past the deadline until billed or cancelled by an administrator. Codes never appear in the state or the ledger.
+
+Owner corrections create balanced, dated ledger entries and a reason in `state.adjustments` visible to the customer and station administrators. Positive differences enter the principal calculation on the adjustment date and decreases reduce oldest principal first. These corrections leave fuel, cash, collections, prior postings and accrued interest unchanged. Record money received with `repay`. Due days and interest grace are separate terms. Available credit excludes unpaid principal and open reservations. Interest is owed separately.
+
 ## Local tests and release limits
+
+Only an owner receives `state.accessMembers`, with a user ID, display name, role, active flag and optional last four verified phone digits. Staff changes affect only that station. Customer and driver changes require a single unambiguous organization role at the home station. Other owners, shared or ambiguous assignments and revoked identities cannot be changed here. Pausing removes access on the next database request, even with a valid Auth session. Restoration keeps the same role. A separate driver suspension still applies. An owner pause does not change passwords, delete history or sign out other devices from Auth.
 
 The station state also returns the local time zone. Station admins receive the active team, outstanding supplier balances, and 14 local days of sales, volume, bill counts, collections and repayment counts. These daily aggregates use all station rows independently of feed pagination. Bills include the linked request ID and original approval maximum. Entries include a caller ownership flag for attendance.
 

@@ -107,18 +107,35 @@ Future<Json?> collect(
                                 : null,
                             errorMaxLines: 3,
                           ),
-                          textCapitalization: field.id == 'vehicle'
+                          textCapitalization:
+                              field.id == 'vehicle' || field.id == 'code'
                               ? TextCapitalization.characters
                               : TextCapitalization.none,
-                          autocorrect: field.id != 'vehicle',
+                          autocorrect:
+                              field.id != 'vehicle' && field.id != 'code',
+                          enableSuggestions: field.id != 'code',
+                          obscureText: field.id == 'code',
                           minLines: 1,
-                          maxLines: field.digits == null ? 2 : 1,
-                          keyboardType: field.digits != null
+                          maxLines:
+                              field.digits == null &&
+                                  field.id != 'phone' &&
+                                  field.id != 'code'
+                              ? 2
+                              : 1,
+                          keyboardType: field.id == 'phone'
+                              ? TextInputType.phone
+                              : field.digits != null
                               ? const TextInputType.numberWithOptions(
                                   decimal: true,
                                 )
                               : TextInputType.text,
                           validator: (v) {
+                            if (field.id == 'phone' &&
+                                stationPhone(v ?? '') == null) {
+                              return te
+                                  ? '10 అంకెలు లేదా దేశ కోడ్‌తో ఫోన్ నంబర్ నమోదు చేయండి.'
+                                  : 'Enter a 10-digit phone or include the country code.';
+                            }
                             if (field.id == 'vehicle') {
                               return vehicleNumber(
                                         v,
@@ -142,8 +159,9 @@ Future<Json?> collect(
                             }
                             return null;
                           },
-                          onSaved: (v) =>
-                              values[field.id] = field.id == 'vehicle'
+                          onSaved: (v) => values[field.id] = field.id == 'phone'
+                              ? stationPhone(v!)
+                              : field.id == 'vehicle'
                               ? vehicleNumber(v, optional: !field.required)
                               : field.digits == null
                               ? v!.trim()

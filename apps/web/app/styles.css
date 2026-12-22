@@ -296,12 +296,89 @@ small {
   width: min(92%, 450px);
 }
 .login {
-  max-width: 545px;
-  margin: 10vh auto;
-  padding: 22px;
+  max-width: 516px;
+  margin: clamp(24px, 9dvh, 94px) auto;
+  padding: 0 clamp(14px, 4vw, 22px) 24px;
 }
 .login form {
   margin-top: 30px;
+}
+.login .between,
+.access-dialog .between {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.login > .between button {
+  min-height: 40px;
+  padding: 8px 10px;
+}
+.signin-help {
+  color: var(--muted);
+  margin: -8px 0 0;
+}
+.signin-links button.text {
+  color: var(--tone);
+  padding: 0;
+}
+.password-field > div {
+  position: relative;
+  margin-top: 7px;
+}
+.password-field input {
+  padding-right: 52px;
+}
+.password-field button.icon {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-height: 40px;
+  width: 40px;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+}
+.member-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.member-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.member-list li > div {
+  flex: 1 1 170px;
+  overflow-wrap: anywhere;
+}
+.member-list button {
+  flex: 0 1 185px;
+}
+.access-dialog {
+  color: var(--ink);
+  max-width: min(90vw, 450px);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .login > .between .brand {
+    font-size: 21px;
+  }
+  .login > .between .inline {
+    gap: 4px;
+  }
+  .login > .between button {
+    padding: 7px;
+  }
+  .login input {
+    font-size: 16px;
+  }
+  .member-list button {
+    flex-basis: 100%;
+  }
 }
 label {
   display: grid;
@@ -1690,6 +1767,25 @@ video {
   .amount {
     font-size: 34px;
   }
+}
+.sale .segments button {
+  white-space: normal;
+}
+.fuel-code {
+  display: block;
+  margin: 8px 0 0;
+  font: 700 clamp(16px, 4.25vw, 24px)/1.5 ui-monospace, monospace;
+  letter-spacing: .04em;
+  word-spacing: .1em;
+  user-select: all;
+}
+.driver-row {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.driver-row .inline {
+  margin-top: 10px;
 }
 @media print {
   header,

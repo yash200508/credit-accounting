@@ -192,7 +192,9 @@ String vehicleHint(bool te) => te
     : 'Enter a vehicle registration such as AP 16 AB 2486';
 
 void checkVehicle(String action, Json args) {
-  if (action != 'request' && action != 'sale') return;
+  if (!const {'request', 'sale', 'preapprove', 'redeem'}.contains(action)) {
+    return;
+  }
   final optional = action == 'sale' && args['method'] != 'CREDIT';
   final plate = vehicleNumber(args['vehicle'], optional: optional);
   if (plate == null) throw const FormatException('BUNK_VEHICLE_INVALID');
@@ -203,9 +205,34 @@ void checkVehicle(String action, Json args) {
   }
 }
 
+String? advanceCode(String text) {
+  final normalized = text.toUpperCase().replaceAll(RegExp(r'[ -]'), '');
+  return RegExp(r'^[0-9A-F]{16}$').hasMatch(normalized) ? normalized : null;
+}
+
+int limitForAvailable(Json account, int target) =>
+    target + (account['limit'] as int) - (account['available'] as int);
+
+bool validDriverLimits(Json fields) =>
+    ['transactionLimit', 'dailyLimit'].every((name) {
+      final v = fields[name];
+      return fields.containsKey(name) &&
+          (v == null || v is int && v >= 0 && v <= 100000000000);
+    });
+
 bool canManage(String role) => {'OWNER', 'MANAGER'}.contains(role);
 bool canBill(String role) => canManage(role) || role == 'ATTENDANT';
 bool canPresent(String role) => role == 'CUSTOMER' || role == 'DRIVER';
+
+String? stationPhone(String input) {
+  final raw = input.trim().replaceAll(RegExp(r'[ ()-]'), '');
+  if (RegExp(r'^\d{10}$').hasMatch(raw)) return '+91$raw';
+  return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(raw) ? raw : null;
+}
+
+class StationAccessChanged implements Exception {
+  const StationAccessChanged();
+}
 
 String fuelName(String name, bool te) => te
     ? switch (name.trim().toUpperCase()) {
@@ -230,12 +257,65 @@ String paymentName(String method, bool te) => te
 /// Keep the original idempotency key through a network retry, even if the
 /// first call timed out after committing. Never add client-supplied roles.
 class BunkApi {
-  BunkApi(this._endpoint, {this.demo = false, this.notifications, this.proofs});
+  BunkApi(
+    this._endpoint, {
+    this.userId,
+    this.demo = false,
+    this.notifications,
+    this.statements,
+    this.proofs,
+  });
+  final String? userId;
   final ProofStore? proofs;
   final bool demo;
   final Endpoint? notifications;
+  final Future<Json> Function(Json)? statements;
   final Endpoint _endpoint;
   String? _station;
+  int _scope = 0;
+  void releaseStation() {
+    _scope++;
+    _station = null;
+  }
+
+  Future<Json> statementPage(
+    String station,
+    String account,
+    String month,
+    int offset,
+  ) async {
+    final generation = _scope;
+    if (statements == null || _station != station || userId == null) {
+      throw const StationAccessChanged();
+    }
+    final result = await statements!({
+      'p_station': station,
+      'p_account': account,
+      'p_month': month,
+      'p_offset': offset,
+    });
+    if (generation != _scope ||
+        _station != station ||
+        result['userId'] != userId ||
+        result['stationId'] != station ||
+        result['accountId'] != account) {
+      throw const StationAccessChanged();
+    }
+    return result;
+  }
+
+  /// This read has no command key, grants no permissions and carries no ledger data.
+  Future<void> checkAccess(String role) async {
+    final station = _station;
+    if (station == null || userId == null) throw const StationAccessChanged();
+    final current = await _endpoint('access', {'stationId': station});
+    if (current['stationId'] != station ||
+        current['userId'] != userId ||
+        current['role'] != role) {
+      throw const StationAccessChanged();
+    }
+  }
+
   final _keys = <String, String>{};
   Future<Uint8List?> proof(
     String stationId,
@@ -261,13 +341,19 @@ class BunkApi {
   }
 
   Future<Json> read({String? station, String? before}) async {
+    final target = station ?? _station;
+    final scope = _scope;
     final result = await _endpoint('state', {
-      if (station != null || _station != null) 'stationId': station ?? _station,
+      'stationId': ?target,
       'before': ?before,
     });
-    if (result['stationId'] is! String ||
+    if (scope != _scope ||
+        result['stationId'] is! String ||
+        (target != null && target != result['stationId']) ||
+        (userId != null && result['userId'] != userId) ||
+        result['role'] is! String ||
         !(canBill(result['role']) || canPresent(result['role']))) {
-      throw const FormatException('No station access');
+      throw const StationAccessChanged();
     }
     _station = result['stationId'];
     return result;
@@ -275,16 +361,18 @@ class BunkApi {
 
   Future<Json> run(String action, Json payload) async {
     if (_station == null) throw StateError('No station selected');
+    final scope = _scope;
     final args = {...payload, 'stationId': _station};
     checkVehicle(action, args);
     final fingerprint = jsonEncode([action, args]);
-    if (action != 'lookup') {
+    if (action != 'lookup' && action != 'find_advance') {
       args['key'] = action == 'issue_qr'
           ? const Uuid().v4()
           : _keys.putIfAbsent(fingerprint, () => const Uuid().v4());
     }
     final res = await _endpoint(action, args);
     _keys.remove(fingerprint);
+    if (scope != _scope) throw const StationAccessChanged();
     return res;
   }
 }

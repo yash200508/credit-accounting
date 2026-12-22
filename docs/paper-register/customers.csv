@@ -1,0 +1,4 @@
+account_no,name,mobile,book_ref,limit_rs,due_days,grace_days,annual_percent,mode,closing_principal_rs,closing_interest_rs
+101,Ravi Transport (sample),+12025550101,Ledger A p3,25000,30,5,18,recorded,600.00,10.00
+102,నమూనా రవాణా,+12025550102,Ledger A p7,1000,20,1,18,calculate,365.00,0.36
+103,Settled example,,Ledger A p8,1000,30,5,0,recorded,0,0

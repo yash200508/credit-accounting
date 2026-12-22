@@ -1,0 +1,5 @@
+date,kind,amount_rs,reference
+2026-01-02,DELIVERY,9000,Invoice 100 litres Petrol P1
+2026-01-03,EXPENSE,250,Expense voucher 11
+2026-01-04,SALE,500,Counter sales p12 line 2
+2026-01-05,SUPPLIER_PAYMENT,4000,Bank receipt 117
