@@ -1,5 +1,9 @@
 # Gas Station Credit Accounting
 
+**Bunkwise guides** · [Illustrated instructions by role](docs/user-guide/README.md) · [Download the illustrated PDF](docs/user-guide/Bunkwise-user-guide.pdf) · [Project status, verification and next steps](docs/PROJECT_STATUS.md)
+
+Use fictional data on the [testing site](https://suryalakshmifuelspoint.dpdns.org/). Business use and real customer transfers remain on hold.
+
 ## Bunkwise web and mobile clients
 
 [Try the offline demo](output/demo/Bunkwise.html) locally in a browser. It uses sample data and resets on reload.
