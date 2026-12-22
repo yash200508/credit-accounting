@@ -74,6 +74,36 @@ test('paper register exports as evidence, separately from opening postings', asy
   expect(csv.at(-1)?.at(-1)).toBe('12%');
   expect(csv.at(-1)?.[6]).toBe('24.00');
 });
+test('partial history exports opening amounts once and a waiver reduces only interest', async () => {
+  const paper: Statement = {
+    ...report,
+    month: 'paper',
+    count: 4,
+    openingP: 0,
+    openingI: 0,
+    closingP: 97500,
+    closingI: 250,
+    rows: [
+      { id: '1', date: '2023-09-01', kind: 'OPENING_PRINCIPAL', p: 100000, i: 0 },
+      { id: '2', date: '2023-09-01', kind: 'OPENING_INTEREST', p: 0, i: 325 },
+      { id: '3', date: '2023-09-02', kind: 'PAYMENT', p: -2500, i: 0 },
+      { id: '4', date: '2023-09-02', kind: 'WAIVER', p: 0, i: -75, reason: 'Page 8' },
+    ],
+  };
+  const v = await readStatement(scope, 'paper', async (_, offset) => ({
+    ...paper,
+    rows: paper.rows.slice(offset, offset + 2),
+  }));
+  const csv = ledgerRows(tr('en'), 'Station', 'Customer', v);
+  expect(csv[3]).toEqual(['Balance at transfer', '975.00', '2.50', '977.50']);
+  expect(csv.at(-4)?.[1]).toBe('Opening principal');
+  expect(csv.at(-3)?.[1]).toBe('Opening interest');
+  expect(csv.at(-1)?.slice(1, 7)).toEqual(['Interest waived', '', '', '', '0.75', '977.50']);
+  expect(csv.at(-1)?.at(-1)).toBe('Page 8');
+  const telugu = ledgerRows(tr('te'), 'Station', 'Customer', v);
+  expect(telugu[3][0]).toBe('బదిలీ సమయానికి బకాయి');
+  expect(telugu.at(-1)?.[1]).toBe('వడ్డీ మాఫీ');
+});
 test('sample period uses station midnight, not the device calendar', () => {
   const s = {
     ...scope,

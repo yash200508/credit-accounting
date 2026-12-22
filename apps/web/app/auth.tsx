@@ -145,10 +145,15 @@ export function Login({
         set('reset');
       }
       if (step === 'reset') {
-        const { error } = await verification.current!.auth.updateUser({ password });
+        const { error } = await verification.current!.auth.updateUser({
+          password,
+        });
         if (error) throw error;
         clearForm();
-        const signIn = await client.auth.signInWithPassword({ phone: number!, password });
+        const signIn = await client.auth.signInWithPassword({
+          phone: number!,
+          password,
+        });
         if (signIn.error) throw signIn.error;
         ready();
       }
@@ -397,6 +402,31 @@ export function Login({
 }
 export function message(err: unknown, t: T, payment?: number) {
   const reason = String((err as { message?: string })?.message);
+  if (/BUNK_CREDIT_BOOK_USED/.test(reason))
+    return t(
+      'This account already has activity or an import. Review its ledger before continuing.',
+      'ఈ ఖాతాలో ఇప్పటికే నమోదులు ఉన్నాయి. ఖాతా చరిత్ర చూడండి.',
+    );
+  if (/BUNK_CREDIT_BOOK_DUPLICATE|BUNK_PAPER_DUPLICATE/.test(reason))
+    return t(
+      'Repeated customer, mobile, account number or receipt. Check existing accounts and book references.',
+      'ఖాతా, ఫోన్ లేదా రసీదు మళ్లీ వచ్చింది. వివరాలు తనిఖీ చేయండి.',
+    );
+  if (/BUNK_CREDIT_BOOK_ACCOUNT/.test(reason))
+    return t(
+      'Select the correct unused customer account and check the name and mobile.',
+      'సరైన ఖాళీ ఖాతాను ఎంచుకుని పేరు, ఫోన్ చూడండి.',
+    );
+  if (/BUNK_CREDIT_BOOK_REVIEW/.test(reason))
+    return t(
+      'The figures or confirmation changed. Review this draft again.',
+      'లెక్కలు లేదా నిర్ధారణ మారాయి. మళ్లీ తనిఖీ చేయండి.',
+    );
+  if (/BUNK_CREDIT_BOOK/.test(reason))
+    return t(
+      'Check the opening date, history and balances for each account.',
+      'ప్రారంభ తేదీ, లావాదేవీలు, బకాయిలు తనిఖీ చేయండి.',
+    );
   if (/BUNK_PAPER_EXISTING/.test(reason))
     return t(
       'This station already has records. Only a new, empty station can accept opening books.',

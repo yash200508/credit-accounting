@@ -5,7 +5,9 @@
 [Try the offline demo](output/demo/Bunkwise.html) locally in a browser. It uses sample data and resets on reload.
 See the [web setup and walkthrough](apps/web/README.md), [Flutter setup](apps/mobile/README.md),
 [station API](docs/app-api.md), [notifications](docs/notifications.md) and [pilot operations](docs/operations-pilot.md).
-The station can switch directly from [paper registers](docs/paper-register/README.md). No desktop software is required.
+For **customer credit books only**, use [Accounts → Import old customer accounts](docs/customer-credit-import.md).
+Choose complete history, opening amounts or an opening balance with later entries. No desktop software is required.
+The separate [station handover](docs/paper-register/README.md) also covers operational records.
 Choose **Owner → profile menu → Paper books → Try a sample book → Review opening balances**.
 The sample shows ₹8,000 of principal and ₹45 of interest. Posting is disabled in practice.
 See [customer statements](docs/customer-statements.md), [separate test and station sites](docs/two-sites.md)

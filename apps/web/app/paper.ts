@@ -7,8 +7,19 @@ export type Book = {
   pumps: Row[];
   archive: Row[];
 };
-export type Check = { legacyId: number; principal: number; interest: number; matched: boolean };
-export type Review = { matched: boolean; checks: Check[]; review?: string; existing?: boolean };
+export type Check = {
+  legacyId: number;
+  principal: number;
+  interest: number;
+  rateBps?: number;
+  matched: boolean;
+};
+export type Review = {
+  matched: boolean;
+  checks: Check[];
+  review?: string;
+  existing?: boolean;
+};
 const creditKinds = ['CREDIT', 'PAYMENT', 'INTEREST', 'INTEREST_PAYMENT', 'RATE'];
 const archivedKinds = ['SALE', 'DELIVERY', 'EXPENSE', 'SUPPLIER_PAYMENT', 'OTHER'];
 export const blank = (cutover: string): Book => ({
@@ -18,7 +29,7 @@ export const blank = (cutover: string): Book => ({
   pumps: [],
   archive: [],
 });
-export function newProfile(id: number) {
+export function newProfile(id: number): Book['accounts'][number] {
   return {
     profile: {
       legacyId: String(id),
@@ -39,7 +50,12 @@ export function newProfile(id: number) {
 export function sample(cutover: string): Book {
   const past = (n: number) => new Date(Date.parse(cutover) - n * 86400000).toISOString().slice(0, 10);
   return {
-    cover: { cutover, bookRef: 'Day book · 1', cashPaise: '5000', bankPaise: '23000' },
+    cover: {
+      cutover,
+      bookRef: 'Day book · 1',
+      cashPaise: '5000',
+      bankPaise: '23000',
+    },
     accounts: [
       {
         profile: {
@@ -73,7 +89,7 @@ export function sample(cutover: string): Book {
     archive: [{ day: past(1), kind: 'EXPENSE', ref: 'Day book 1 · Cash', paise: '200' }],
   };
 }
-function date(v: string) {
+export function date(v: string) {
   if (
     !/^\d{4}-\d\d-\d\d$/.test(v) ||
     v < '1900-01-01' ||
@@ -153,21 +169,21 @@ function number(r: Row, k: string, max = 100000000000) {
   if (n == null || n > max) throw Error('AMOUNT');
   return n;
 }
-function movement(r: Row, cutoff: number, archive = false) {
+function movement(r: Row, cutoff: number, archive = false, waivers = false) {
   const kind = required(r, 'kind');
   const day = required(r, 'day');
   if (date(day) >= cutoff) throw Error('DAY');
   const paise = number(r, 'paise');
   if (
-    !(archive ? archivedKinds : creditKinds).includes(kind) ||
+    (!(archive ? archivedKinds : creditKinds).includes(kind) && !(waivers && kind === 'WAIVER')) ||
     (!archive && kind !== 'RATE' && paise === 0) ||
     (kind === 'RATE' && paise > 10000)
   )
     throw Error('ENTRY');
   return { kind, day, paise, ref: required(r, 'ref', archive ? 200 : 120) };
 }
-function movements(entries: Row[], cutoff: number, archive = false) {
-  const result = entries.map((r) => movement(r, cutoff, archive));
+function movements(entries: Row[], cutoff: number, archive = false, waivers = false) {
+  const result = entries.map((r) => movement(r, cutoff, archive, waivers));
   const keys = result.map(({ day, kind, ref }) => JSON.stringify([day, kind, ref]));
   if (new Set(keys).size !== keys.length) throw Error('REPEATED_LINE');
   return result;
@@ -175,7 +191,7 @@ function movements(entries: Row[], cutoff: number, archive = false) {
 function unique(keys: string[]) {
   if (new Set(keys).size !== keys.length) throw Error('DUPLICATE');
 }
-export function normalize(book: Book) {
+export function normalize(book: Book, waivers = false) {
   const cutoff = date(book.cover.cutover);
   const accounts = book.accounts.map(({ profile: r, history }) => {
     const phone = r.phone ? stationPhone(r.phone) : '';
@@ -195,7 +211,7 @@ export function normalize(book: Book) {
       rateBps: number(r, 'rateBps', 10000),
       dueDays: number(r, 'dueDays', 3650),
       graceDays: number(r, 'graceDays', 3650),
-      history: movements(history, cutoff),
+      history: movements(history, cutoff, false, waivers),
     };
   });
   const pumps = book.pumps.map((r) => {
@@ -239,16 +255,22 @@ export function normalize(book: Book) {
   return result;
 }
 // A local preview keeps a draft on the owner's device. Only the server can post.
-export function preview(book: ReturnType<typeof normalize>): Review {
+type AccountInput = ReturnType<typeof normalize>['accounts'][number] & {
+  openingDay?: string;
+  openingPrincipalPaise?: number;
+  openingInterestPaise?: number;
+};
+export function preview(book: { cutover: string; accounts: AccountInput[] }): Review {
   const checks = book.accounts.map((a) => {
     const lots: { day: number; amount: number }[] = [];
-    let previous = -25567,
-      principal = 0,
-      interest = 0,
+    let previous = a.openingDay ? date(a.openingDay) : -25567,
+      principal = a.openingPrincipalPaise ?? 0,
+      interest = a.openingInterestPaise ?? 0,
       numerator = BigInt(0),
       rate = a.rateBps,
       charged = 0,
       first = 0;
+    if (principal) lots.push({ day: previous, amount: principal });
     function through(stop: number) {
       if (stop < previous) throw Error('DAY');
       if (a.mode === 'calculate' && stop > previous) {
@@ -289,7 +311,7 @@ export function preview(book: ReturnType<typeof normalize>): Review {
         if (a.mode !== 'recorded') throw Error('DOUBLE');
         interest += r.paise;
       }
-      if (r.kind === 'INTEREST_PAYMENT') {
+      if (r.kind === 'INTEREST_PAYMENT' || r.kind === 'WAIVER') {
         interest -= r.paise;
         if (interest < 0) throw Error('OVERPAYMENT');
       }
@@ -299,6 +321,7 @@ export function preview(book: ReturnType<typeof normalize>): Review {
       legacyId: a.legacyId,
       principal,
       interest,
+      rateBps: rate,
       matched: principal === a.principalPaise && interest === a.interestPaise && principal <= a.limitPaise,
     };
   });

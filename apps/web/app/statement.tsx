@@ -95,8 +95,8 @@ export function StatementPanel({ customer }: { customer: Customer }) {
       {paper && (
         <small>
           {t(
-            'These old entries explain the opening balance. They are not charged again.',
-            'ఈ పాత లావాదేవీలు ప్రారంభ బకాయిలో ఉన్నాయి. మళ్లీ బకాయికి చేరవు.',
+            'These old entries explain the opening balance. For amounts due today, open the full ledger.',
+            'ఈ పాత లావాదేవీలు ప్రారంభ బకాయిలో ఉన్నాయి. ప్రస్తుత బకాయి కోసం పూర్తి ఖాతా పుస్తకం చూడండి.',
           )}
         </small>
       )}
@@ -144,12 +144,20 @@ export function StatementPanel({ customer }: { customer: Customer }) {
       {report && (
         <>
           <Pairs
-            rows={[
-              [t('Opening balance', 'ప్రారంభ బకాయి'), money(report.openingP + report.openingI)],
-              [t('Net principal change', 'అసలులో మార్పు'), money(report.closingP - report.openingP)],
-              [t('Net interest change', 'వడ్డీలో మార్పు'), money(report.closingI - report.openingI)],
-              [t('Closing balance', 'ముగింపు బకాయి'), money(report.closingP + report.closingI)],
-            ]}
+            rows={
+              paper
+                ? [
+                    [t('Principal at transfer', 'బదిలీ సమయానికి అసలు'), money(report.closingP)],
+                    [t('Interest at transfer', 'బదిలీ సమయానికి వడ్డీ'), money(report.closingI)],
+                    [t('Balance at transfer', 'బదిలీ సమయానికి బకాయి'), money(report.closingP + report.closingI)],
+                  ]
+                : [
+                    [t('Opening balance', 'ప్రారంభ బకాయి'), money(report.openingP + report.openingI)],
+                    [t('Net principal change', 'అసలులో మార్పు'), money(report.closingP - report.openingP)],
+                    [t('Net interest change', 'వడ్డీలో మార్పు'), money(report.closingI - report.openingI)],
+                    [t('Closing balance', 'ముగింపు బకాయి'), money(report.closingP + report.closingI)],
+                  ]
+            }
           />
           <div className="between">
             <small>

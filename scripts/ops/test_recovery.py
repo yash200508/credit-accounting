@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import hashlib
 import io
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 import tempfile
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -82,6 +84,26 @@ def make_register(conn):
     return station, account, book
 
 
+def review_customer_book(conn):
+    """An independent customer transfer after the synthetic station has closed its shift."""
+    today, name = conn.execute("""
+        select (statement_timestamp() at time zone time_zone_name)::date,display_name
+        from public.stations where id=%s
+    """, (STATION,)).fetchone()
+    previous = (today - timedelta(days=4)).isoformat()
+    item = dict(legacyId=600, name="Partial example", phone="", mode="recorded", scope="partial",
+                principalPaise=12000, limitPaise=35000, interestPaise=130, bookRef="Page 600",
+                rateBps=1800, dueDays=30, graceDays=5, openingDay=previous,
+                openingPrincipalPaise=14000, openingInterestPaise=150,
+                history=[dict(kind="PAYMENT", day=previous, paise=2000, ref="Receipt B"),
+                         dict(kind="WAIVER", day=previous, paise=20, ref="Note B")])
+    data = dict(stationId=STATION, book=dict(cutover=today.isoformat(), bookRef="Credit drill", accounts=[item]))
+    conn.execute("set local role authenticated")
+    conn.execute("select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000001',true)")
+    review = conn.execute("select public.bunk('credit_book_review',%s)", (Jsonb(data),)).fetchone()[0]
+    return Jsonb(dict(data, review=review["review"], key=str(uuid.uuid4()), confirm=name))
+
+
 @unittest.skipUnless(os.getenv("BUNK_DRILL_PORT"), "requires a disposable local PostgreSQL server")
 class RecoverStation(unittest.TestCase):
     def probe(self, conn, workspace):
@@ -97,7 +119,11 @@ class RecoverStation(unittest.TestCase):
                     on e.transaction_id=t.id where t.station_id=%s),
                 (select count(*) from auth.users where encrypted_password is not null)
             from app_private.bunk_bills
-        """, (STATION, STATION)).fetchone(), (200, 30, 9400000, 940000, 1, 2000000, 850000, 31, 62, 0))
+        """, (STATION, STATION)).fetchone(), (200, 30, 9400000, 940000, 1, 2000000, 850000, 33, 66, 0))
+        self.assertEqual(conn.execute("""
+            select outstanding_principal_paise, outstanding_interest_paise, available_credit_paise
+            from app_private.calculate_credit_account_obligations(%s)
+        """, (self.imported,)).fetchone(), (12000, 130, 23000))
         station, account_id, book = self.register
         self.assertEqual(conn.execute("""
             select outstanding_principal_paise, outstanding_interest_paise, available_credit_paise
@@ -127,6 +153,9 @@ class RecoverStation(unittest.TestCase):
             history = "select public.bunk_paper_archive(%s,%s)"
             if role == "OWNER":
                 self.assertEqual(conn.execute(register, params).fetchone()[0]["book"], book)
+                credit = conn.execute(history, (STATION, self.imported)).fetchone()[0]
+                self.assertEqual((credit["count"], credit["closingP"], credit["closingI"]), (4, 12000, 130))
+                self.assertEqual(credit["rows"][-1]["kind"], "WAIVER")
                 statement = conn.execute(history, (station, account_id)).fetchone()[0]
                 self.assertEqual((statement["count"], statement["closingP"], statement["closingI"]), (3, 90000, 50))
             else:
@@ -135,6 +164,43 @@ class RecoverStation(unittest.TestCase):
                 with self.assertRaisesRegex(psycopg.errors.RaiseException, "BUNK_NO_ACCESS"), conn.transaction():
                     conn.execute(history, (station, account_id))
         conn.execute("reset role")
+
+    def test_concurrent_customer_book_retry(self):
+        with rehearse.new_database() as conn:
+            rehearse.initialize(conn)
+            payload = review_customer_book(conn)
+            statement = "select public.bunk('credit_book_commit',%s)"
+            first = conn.execute(statement, (payload,)).fetchone()[0]
+            conn.execute("reset role")
+            # The first write is still uncommitted when the second connection
+            # submits it. Verify the wait, then require the same batch receipt.
+            with psycopg.connect(dbname=conn.info.dbname, host="127.0.0.1", hostaddr="127.0.0.1", user="postgres",
+                                 port=int(os.environ["BUNK_DRILL_PORT"]), password=os.environ["BUNK_DRILL_PASSWORD"],
+                                 sslmode="disable", connect_timeout=5) as retry, ThreadPoolExecutor(1) as pool:
+                retry.execute("set local statement_timeout='12s'")
+                retry.execute("set local role authenticated")
+                retry.execute("select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000001',true)")
+                pid = retry.info.backend_pid
+                pending = pool.submit(retry.execute, statement, (payload,))
+                deadline = time.monotonic() + 5
+                waiting = False
+                try:
+                    while time.monotonic() < deadline and not pending.done():
+                        if conn.execute("select pg_backend_pid()=any(pg_blocking_pids(%s))", (pid,)).fetchone()[0]:
+                            waiting = True
+                            break
+                        time.sleep(0.02)
+                finally:
+                    conn.commit()
+                self.assertEqual(pending.result(timeout=12).fetchone()[0], first)
+                self.assertTrue(waiting)
+            self.assertEqual(conn.execute("""
+                select (select count(*) from app_private.bunk_credit_books),
+                    (select count(*) from app_private.bunk_opening_accounts),
+                    (select count(*) from app_private.bunk_paper_lines),
+                    (select count(*) from public.ledger_transactions),
+                    (select count(*) from app_private.bunk_bills)
+            """).fetchone(), (1, 1, 4, 33, 200))
 
     def test_encrypted_station_and_file_recovery(self):
         secret = x25519.Identity.generate()
@@ -146,6 +212,12 @@ class RecoverStation(unittest.TestCase):
             with rehearse.new_database() as src:
                 rehearse.initialize(src, partial_repayment=True)
                 self.register = make_register(src)
+                credit = review_customer_book(src)
+                src.execute("select public.bunk('credit_book_commit',%s)", (credit,))
+                src.execute("reset role")
+                self.imported = src.execute("select account_id from app_private.bunk_opening_accounts "
+                                            "where credit_batch_id is not null").fetchone()[0]
+                src.commit()
                 name, scan = make_proof(src, self.register[0])
                 db = backup.export_tables(src, root, REF)
                 src.commit()

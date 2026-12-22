@@ -89,6 +89,34 @@ def restore_tables(conn, database, db, secret):
         ) limit 1
     """).fetchone()
     require(invalid_book is None, "Paper register reconciliation failed")
+    # Per-customer books can exist without a station-wide handover. Check
+    # original evidence and each archived row, including payments and waivers.
+    bad_credit_book = conn.execute("""
+        with opened as (
+            select b.batch_id, b.station_id, a.account_id, a.principal_paise, a.interest_paise,
+                app_private.replay_register(entry, b.cutover, true) as replay
+            from app_private.bunk_credit_books b
+            cross join lateral jsonb_array_elements(b.book->'accounts') entry
+            left join app_private.bunk_opening_accounts a
+              on a.credit_batch_id=b.batch_id and a.legacy_id=(entry->>'legacyId')::bigint
+        )
+        select 1 from app_private.bunk_credit_books b
+        where b.digest<>sha256(convert_to(b.book::text,'UTF8'))
+           or b.book->>'cutover' is distinct from b.cutover::text
+           or jsonb_array_length(b.book->'accounts')<>(select count(*) from app_private.bunk_opening_accounts a
+                                                         where a.credit_batch_id=b.batch_id)
+        union all
+        select 1 from opened o
+        where o.account_id is null or o.replay->>'matched' is distinct from 'true'
+           or o.principal_paise<>(o.replay->>'principal')::bigint
+           or o.interest_paise<>(o.replay->>'interest')::bigint
+           or o.replay->'lines' is distinct from (
+               select jsonb_agg(jsonb_build_object('day',l.business_date,'kind',l.kind,'ref',l.reference,
+                                                   'p',l.principal_delta,'i',l.interest_delta) order by l.seq)
+               from app_private.bunk_paper_lines l where l.account_id=o.account_id)
+        limit 1
+    """).fetchone()
+    require(bad_credit_book is None, "Customer credit book reconciliation failed")
     return len(constraints)
 
 

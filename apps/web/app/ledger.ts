@@ -160,6 +160,7 @@ const kinds: Record<string, [string, string]> = {
   PAYMENT: ['Principal payment', 'అసలు చెల్లింపు'],
   INTEREST: ['Interest charged', 'వడ్డీ విధింపు'],
   INTEREST_PAYMENT: ['Interest payment', 'వడ్డీ చెల్లింపు'],
+  WAIVER: ['Interest waived', 'వడ్డీ మాఫీ'],
   RATE: ['Rate change', 'వడ్డీ రేటు మార్పు'],
   OPENING_PRINCIPAL: ['Opening principal', 'ప్రారంభ అసలు'],
   OPENING_INTEREST: ['Opening interest', 'ప్రారంభ వడ్డీ'],
@@ -174,6 +175,7 @@ export const lineLabel = (t: T, kind: string) => (kinds[kind] ? t(...kinds[kind]
 
 export function ledgerRows(t: T, station: string, customer: string, statement: Statement): unknown[][] {
   const v = statement;
+  const paper = v.month === 'paper';
   let running = v.openingP + v.openingI;
   // Debit and credit columns are positive, so signed payments remain numeric
   // without weakening CSV formula protection for names and adjustment reasons.
@@ -182,7 +184,7 @@ export function ledgerRows(t: T, station: string, customer: string, statement: S
     [t('Station', 'స్టేషన్'), station, t('Account', 'ఖాతా'), customer, v.accountId],
     [
       t('Period', 'కాలం'),
-      v.month === 'paper'
+      paper
         ? t('Paper register', 'పాత ఖాతా పుస్తకం')
         : v.month === 'all'
           ? t('Full ledger', 'పూర్తి ఖాతా పుస్తకం')
@@ -191,9 +193,13 @@ export function ledgerRows(t: T, station: string, customer: string, statement: S
       v.count,
     ],
     ['', t('Principal INR', 'అసలు INR'), t('Interest INR', 'వడ్డీ INR'), t('Total INR', 'మొత్తం INR')],
-    [t('Opening balance', 'ప్రారంభ బకాయి'), decimal(v.openingP), decimal(v.openingI), decimal(running)],
+    // Brought-forward amounts are dated rows in the archive. Its running
+    // balance starts at zero and the closing amount is frozen at transfer.
+    ...(paper
+      ? []
+      : [[t('Opening balance', 'ప్రారంభ బకాయి'), decimal(v.openingP), decimal(v.openingI), decimal(running)]]),
     [
-      t('Closing balance', 'ముగింపు బకాయి'),
+      paper ? t('Balance at transfer', 'బదిలీ సమయానికి బకాయి') : t('Closing balance', 'ముగింపు బకాయి'),
       decimal(v.closingP),
       decimal(v.closingI),
       decimal(v.closingP + v.closingI),
@@ -210,9 +216,9 @@ export function ledgerRows(t: T, station: string, customer: string, statement: S
       t('Method', 'పద్ధతి'),
       t('Vehicle', 'వాహనం'),
       t('Receipt ID', 'రసీదు ID'),
-      v.month === 'paper' ? t('Entry number', 'నమోదు సంఖ్య') : t('Transaction ID', 'లావాదేవీ ID'),
+      paper ? t('Entry number', 'నమోదు సంఖ్య') : t('Transaction ID', 'లావాదేవీ ID'),
       t('Reverses ID', 'రివర్సల్ ID'),
-      v.month === 'paper' ? t('Reference', 'వివరం') : t('Reason', 'కారణం'),
+      paper ? t('Reference', 'వివరం') : t('Reason', 'కారణం'),
     ],
     ...v.rows.map((r) => [
       r.date,

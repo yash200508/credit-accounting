@@ -105,6 +105,65 @@ void main() {
       }
     },
   );
+  test(
+    'carried amounts occur once and an interest waiver reduces the archived balance',
+    () async {
+      final archive = <Json>[
+        {
+          'id': '1',
+          'date': '2023-09-01',
+          'kind': 'OPENING_PRINCIPAL',
+          'p': 100000,
+          'i': 0,
+        },
+        {
+          'id': '2',
+          'date': '2023-09-01',
+          'kind': 'OPENING_INTEREST',
+          'p': 0,
+          'i': 325,
+        },
+        {
+          'id': '3',
+          'date': '2023-09-02',
+          'kind': 'PAYMENT',
+          'p': -2500,
+          'i': 0,
+        },
+        {
+          'id': '4',
+          'date': '2023-09-02',
+          'kind': 'WAIVER',
+          'p': 0,
+          'i': -75,
+          'reason': 'Page 8',
+        },
+      ];
+      final v = await readStatement(
+        'paper',
+        (_, offset) async => {
+          ...report,
+          'month': 'paper',
+          'count': 4,
+          'openingP': 0,
+          'openingI': 0,
+          'closingP': 97500,
+          'closingI': 250,
+          'rows': archive.skip(offset).take(2).toList(),
+        },
+      );
+      final csv = statementCsv(v, 'Station', account, false);
+      expect(csv, contains('"Balance at transfer","975.00","2.50","977.50"'));
+      expect(csv, contains('"Opening principal"'));
+      expect(csv, contains('"Opening interest"'));
+      expect(csv, contains('"Interest waived","","","","0.75","977.50"'));
+      expect(csv, contains('"Page 8"'));
+      final telugu = statementCsv(v, 'Station', account, true);
+      expect(telugu, contains('బదిలీ సమయానికి బకాయి'));
+      expect(telugu, contains('వడ్డీ మాఫీ'));
+    },
+  );
+
   test('query response cannot silently switch account', () async {
     final api = BunkApi(
       (_, _) async => state,
@@ -117,6 +176,42 @@ void main() {
       throwsA(isA<StationAccessChanged>()),
     );
   });
+  testWidgets('only owner and linked customer have a paper register button', (
+    tester,
+  ) async {
+    for (final role in [
+      'OWNER',
+      'MANAGER',
+      'CUSTOMER',
+      'DRIVER',
+      'ATTENDANT',
+    ]) {
+      final view = {...state, 'role': role};
+      final api = BunkApi(
+        (_, _) async => view,
+        userId: 'u',
+        statements: (_) async => report,
+      );
+      await api.read();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AccountStatement(
+            key: ValueKey(role),
+            api: api,
+            state: view,
+            account: account,
+            te: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('పాత ఖాతా పుస్తకం'),
+        role == 'OWNER' || role == 'CUSTOMER' ? findsOneWidget : findsNothing,
+      );
+    }
+  });
+
   testWidgets(
     'customer opens the separate paper archive and returns to posted transactions',
     (tester) async {
@@ -161,6 +256,8 @@ void main() {
       await tester.tap(find.text('Paper register'));
       await tester.pumpAndSettle();
       expect(find.textContaining('old entries'), findsOneWidget);
+      expect(find.text('Balance at transfer'), findsOneWidget);
+      expect(find.text('Closing balance'), findsNothing);
       expect(find.text('2026-12'), findsNothing);
       await tester.tap(find.text('Monthly statement'));
       await tester.pumpAndSettle();

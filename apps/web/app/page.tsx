@@ -27,6 +27,7 @@ import { Login, message } from './auth';
 import { Overview } from './overview';
 import { Preapprove } from './advances';
 import { PaperRegister } from './paper-register';
+import { CreditBooks } from './credit-books';
 import { Sale, Requests, RequestDetail, Receipt, Sales, MyQR } from './sale';
 import { Accounts, Account, BookForm, Payments } from './accounts';
 import { Stock, Shifts, Reports, Team, Settings, Expenses } from './ops';
@@ -36,6 +37,7 @@ const initial: Route = { view: 'home' };
 const pages = {
   home: Overview,
   paper: PaperRegister,
+  creditBooks: CreditBooks,
   advance: Preapprove,
   sales: Sales,
   accounts: Accounts,
@@ -123,7 +125,9 @@ export default function Station() {
           (new URL(url).protocol === 'https:' ||
             (new URL(url).protocol === 'http:' && ['localhost', '127.0.0.1'].includes(new URL(url).hostname)))
         ) {
-          const api = (client.current = createClient(url, key, { auth: { detectSessionInUrl: false } }));
+          const api = (client.current = createClient(url, key, {
+            auth: { detectSessionInUrl: false },
+          }));
           const { data } = api.auth.onAuthStateChange((event, session) => {
             if (!active) return;
             const changed = !!user.current && session?.user.id !== user.current;
@@ -239,7 +243,9 @@ export default function Station() {
       checking = true;
       const version = generation.current;
       try {
-        const identity = await call('access', { stationId: snapshot.stationId });
+        const identity = await call('access', {
+          stationId: snapshot.stationId,
+        });
         if (!active || generation.current !== version) return;
         if (
           identity?.userId !== snapshot.userId ||
@@ -310,12 +316,26 @@ export default function Station() {
     );
     return () => clearInterval(id);
   }, [s, route, signed, refresh]);
+  function canLeaveBook() {
+    return (
+      route.view !== 'creditBooks' ||
+      !document.querySelector('[data-credit-dirty="true"]') ||
+      confirm(
+        t(
+          'Discard the unsaved customer draft? Cancel to save it first.',
+          'భద్రపరచని ఖాతా ముసాయిదాను తొలగించాలా? ముందుగా భద్రపరచడానికి రద్దు చేయండి.',
+        ),
+      )
+    );
+  }
   function go(view: View, id?: string, extra?: string, due?: Route['due']) {
+    if (view !== route.view && !canLeaveBook()) return;
     open(false);
     routeTo((p) => (view === 'home' ? [initial] : [...p.slice(-16), { view, id, extra, due }]));
     window.scrollTo(0, 0);
   }
   function back() {
+    if (!canLeaveBook()) return;
     routeTo((p) => (p.length > 1 ? p.slice(0, -1) : [initial]));
     window.scrollTo(0, 0);
   }
@@ -339,7 +359,9 @@ export default function Station() {
       st = s.stationId;
     const payload: Payload = { ...p, stationId: st },
       fingerprint = JSON.stringify([who, a, payload]);
-    const read = ['lookup', 'find_advance', 'paper_review', 'paper_archive'].includes(a);
+    const read = ['lookup', 'find_advance', 'paper_review', 'paper_archive', 'credit_book_review'].includes(
+      a,
+    );
     if (!read) {
       if (a === 'issue_qr' || !keys.current.has(fingerprint))
         keys.current.set(fingerprint, crypto.randomUUID());
@@ -379,7 +401,10 @@ export default function Station() {
     lock.current = true;
     working(true);
     try {
-      const page = (await call('state', { stationId: station.current, before: last.at })) as State;
+      const page = (await call('state', {
+        stationId: station.current,
+        before: last.at,
+      })) as State;
       if (
         version === seq.current &&
         s.userId === page.userId &&
@@ -399,6 +424,7 @@ export default function Station() {
   const toggleLang = () => setLang(lang === 'en' ? 'te' : 'en'),
     theme = () => setMode(dark ? 'light' : 'dark');
   async function logout() {
+    if (!canLeaveBook()) return;
     const st = station.current;
     signingOut(true);
     reset();
@@ -532,6 +558,7 @@ export default function Station() {
       disabled={busy}
       value={s.role}
       onChange={(e) => {
+        if (!canLeaveBook()) return;
         demo.current!.role = e.target.value as Role;
         reset();
         void refresh();
@@ -629,6 +656,7 @@ export default function Station() {
                 aria-label="Station"
                 value={s.stationId}
                 onChange={(e) => {
+                  if (!canLeaveBook()) return;
                   reset();
                   station.current = e.target.value;
                   void refresh();
@@ -641,7 +669,10 @@ export default function Station() {
                 ))}
               </select>
             )}
-            {owner && <button onClick={() => go('paper')}>{t('Paper books', 'పాత ఖాతా పుస్తకాలు')}</button>}
+            {owner && <button onClick={() => go('creditBooks')}>{t('Paper books', 'పాత ఖాతా పుస్తకాలు')}</button>}
+            {owner && s.bookOpening && (
+              <button onClick={() => go('paper')}>{t('Station opening archive', 'స్టేషన్ ప్రారంభ రికార్డు')}</button>
+            )}
             <button onClick={() => go('settings')}>
               <UserRound />
               {t('Settings & alerts', 'సెట్టింగ్‌లు, హెచ్చరికలు')}

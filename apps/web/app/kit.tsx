@@ -12,6 +12,7 @@ export const tr =
 export type View =
   | 'home'
   | 'paper'
+  | 'creditBooks'
   | 'sales'
   | 'accounts'
   | 'account'

@@ -4,6 +4,138 @@
   gap: 18px;
   align-items: start;
 }
+.credit-book .credit-note {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+  border-radius: var(--radius);
+  background: var(--sky);
+}
+.credit-note > div {
+  flex: 1 1 230px;
+}
+.credit-note > svg {
+  color: var(--tone);
+}
+.credit-note small,
+.credit-types small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+}
+.credit-source,
+.credit-types,
+.credit-select,
+.credit-line,
+.credit-file-actions {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.credit-types {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.credit-types button {
+  display: block;
+  text-align: left;
+  padding: 14px;
+}
+.credit-source button {
+  justify-content: start;
+}
+.credit-book button[aria-pressed='true'] {
+  color: var(--tone);
+  border-color: var(--tone);
+  background: var(--sky);
+}
+.credit-select {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+.credit-line {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+}
+.credit-line > button {
+  grid-column: 3;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+.credit-file-actions {
+  grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
+}
+.credit-file-actions button {
+  padding-inline: 8px;
+}
+.credit-book .credit-confirm {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.credit-confirm input {
+  width: 20px;
+  min-height: 20px;
+  flex: none;
+  accent-color: var(--tone);
+}
+.credit-book .between {
+  flex-wrap: wrap;
+}
+.credit-book .paper-layout .inset {
+  min-width: 0;
+}
+.credit-book input[type='file'] {
+  padding: 9px;
+  font-size: 13px;
+}
+.credit-book .credit-ok {
+  color: var(--green);
+}
+.credit-book #credit-customer,
+.credit-book .credit-report {
+  scroll-margin-top: 100px;
+}
+.credit-book .credit-report button {
+  text-align: left;
+}
+.credit-book input[readonly] {
+  background: var(--well);
+}
+@media (max-width: 1120px) {
+  .credit-types {
+    grid-template-columns: 1fr;
+  }
+  .credit-types button {
+    padding: 10px 14px;
+  }
+}
+@media (max-width: 640px) {
+  .credit-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .credit-line > button {
+    grid-column: auto;
+    grid-row: auto;
+    justify-self: end;
+  }
+  .credit-note > button {
+    width: 100%;
+  }
+  .credit-note > svg {
+    display: none;
+  }
+  .credit-book .paper-aside .credit-source {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .credit-source button {
+    flex-direction: column;
+    padding: 10px 4px;
+    gap: 6px;
+    font-size: 13px;
+  }
+}
 .paper-layout .stack,
 .paper-layout .panel,
 .paper-layout label,

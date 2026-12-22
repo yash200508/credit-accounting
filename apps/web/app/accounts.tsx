@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   BadgeCheck,
+  BookOpen,
   ChevronRight,
   Download,
   Wallet,
@@ -32,7 +33,7 @@ import { Requests } from './sale';
 import { StatementPanel } from './statement';
 
 export function Accounts() {
-  const { s, t, go, route } = useApp(),
+  const { s, t, go, route, admin } = useApp(),
     [term, search] = useState('');
   const list = s.customers.filter((c) =>
     (c.name + ' ' + c.phone).toLowerCase().includes(term.trim().toLowerCase()),
@@ -41,6 +42,12 @@ export function Accounts() {
   return (
     <>
       <PageTitle title={collect ? t('Collect payment', 'చెల్లింపు నమోదు') : t('Credit accounts', 'అరువు ఖాతాలు')}>
+        {admin && !collect && (
+          <button onClick={() => go('creditBooks')}>
+            <BookOpen />
+            {t('Import old customer accounts', 'పాత కస్టమర్ ఖాతాలు దిగుమతి చేయండి')}
+          </button>
+        )}
         <button onClick={() => go('payments')}>{t('Collections', 'వసూళ్లు')}</button>
         <button className="primary" onClick={() => go('form', 'customer')}>
           <Plus />
@@ -400,7 +407,10 @@ export function Account() {
                               : t('Reactivate driver?', 'డ్రైవర్‌ను ప్రారంభించాలా?'),
                           )
                         )
-                          await run('toggle_driver', { id: d.id, active: !d.active });
+                          await run('toggle_driver', {
+                            id: d.id,
+                            active: !d.active,
+                          });
                       }}
                     >
                       {d.active ? t('Disable', 'నిలిపివేయి') : t('Enable', 'ప్రారంభించు')}
@@ -428,7 +438,10 @@ export function Account() {
 
 function CreditLimit({ account }: { account: Customer }) {
   const { t } = useApp();
-  const [edit, change] = useState({ target: false, text: decimal(account.limit) });
+  const [edit, change] = useState({
+    target: false,
+    text: decimal(account.limit),
+  });
   const used = account.limit - account.available;
   const value = scaled(edit.text);
   const limit = value == null ? null : edit.target ? used + value : value;
@@ -587,7 +600,12 @@ export function BookForm() {
     [role, pick] = useState('CUSTOMER');
   const due = c ?? route.due;
   const driver = s.drivers.find((d) => d.id === id);
-  const [paid, setPaid] = useState({ principal: '', interest: '0', amount: '', label: id ?? '' });
+  const [paid, setPaid] = useState({
+    principal: '',
+    interest: '0',
+    amount: '',
+    label: id ?? '',
+  });
   if (action === 'adjust_principal') return c && owner ? <Adjustment account={c} /> : <Empty />;
   if (action === 'terms' && (!c || !owner)) return <Empty />;
   if (action === 'driver_limits' && !driver) return <Empty />;

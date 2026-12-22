@@ -17,14 +17,15 @@ async function hash(file: Blob) {
   const bytes = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, '0')).join('');
 }
-export function ScanReader() {
+export function ScanReader({ localOnly = false }: { localOnly?: boolean }) {
   const { s, owner, t, client } = useApp();
   const [file, pick] = useState<File>(),
     [url, show] = useState(''),
     [copies, list] = useState<string[]>([]);
   const [busy, setBusy] = useState(false),
     [note, set] = useState('');
-  const storage = owner && client && s.bookOpening ? client.storage.from('station-register') : null;
+  const storage =
+    !localOnly && owner && client && s.bookOpening ? client.storage.from('station-register') : null;
   useEffect(() => {
     if (!file) {
       show('');
@@ -89,7 +90,10 @@ export function ScanReader() {
     if (!valid) throw Error();
     const name = (await hash(file)) + '.' + extensions[file.type];
     const path = s.stationId + '/' + name;
-    const { error } = await storage.upload(path, file, { upsert: false, contentType: file.type });
+    const { error } = await storage.upload(path, file, {
+      upsert: false,
+      contentType: file.type,
+    });
     if (error && error.statusCode !== '409') throw error;
     const result = await storage.download(path);
     if (!result.data || (await hash(result.data)) !== name.split('.')[0]) throw Error();
@@ -101,8 +105,8 @@ export function ScanReader() {
       <h2>{t('Source pages', 'అసలు పేజీలు')}</h2>
       <small>
         {t(
-          'View one page on this device while typing. The draft contains figures only. File limit 10 MB.',
-          'రాస్తున్నప్పుడు పేజీని ఈ పరికరంలో చూడండి. ముసాయిదాలో సంఖ్యలు మాత్రమే ఉంటాయి. గరిష్ఠంగా 10 MB.',
+          'Read one JPEG, PNG or PDF while typing. The page stays on this device and is excluded from drafts. Up to 10 MB.',
+          'JPEG, PNG లేదా PDF పేజీ చూసి నమోదు చేయండి. పేజీ ఈ పరికరంలోనే ఉంటుంది. ముసాయిదాలో ఉండదు. గరిష్ఠంగా 10 MB.',
         )}
       </small>
       <label>
@@ -135,7 +139,11 @@ export function ScanReader() {
               <img
                 src={url}
                 alt={t('Book page', 'పుస్తకం పేజీ')}
-                style={{ maxWidth: '100%', maxHeight: '60vh', objectFit: 'contain' }}
+                style={{
+                  maxWidth: '100%',
+                  maxHeight: '60vh',
+                  objectFit: 'contain',
+                }}
               />
             </a>
           )}

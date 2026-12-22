@@ -383,3 +383,55 @@ test('simulated recovery sets a new password and keeps the customer role', async
   await button(customer, 'Sign in').click();
   await checkRole(customer, 'Customer');
 });
+
+test('manager hands a three-account draft to the owner for a single customer-only transfer', async ({
+  browser,
+}) => {
+  const manager = await openLogin(browser, true);
+  await signIn(manager, 'Manager');
+  await checkRole(manager, 'Manager');
+  await button(manager, 'Accounts').first().click();
+  await inside(manager, 'Import old customer accounts').click();
+  await inside(manager, 'Excel / CSV').click();
+  const [sheet] = await Promise.all([manager.waitForEvent('download'), inside(manager, 'Excel').click()]);
+  await manager.getByLabel('Choose Excel or CSV').setInputFiles({
+    name: sheet.suggestedFilename(),
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: await (await import('node:fs/promises')).readFile(await sheet.path()),
+  });
+  await expect(manager.getByLabel('Select a customer')).toBeVisible();
+  await inside(manager, 'Review opening balances').click();
+  await expect(manager.getByText('Matched', { exact: true })).toHaveCount(3);
+  await manager.getByRole('checkbox').check();
+  await inside(manager, 'Check with station').click();
+  await expect(manager.locator('main')).toContainText('Owner approval required');
+  await expect(manager.getByLabel(/Type the station name/)).toHaveCount(0);
+  const [file] = await Promise.all([manager.waitForEvent('download'), inside(manager, 'Save draft').click()]);
+  const owner = await openLogin(browser);
+  await signIn(owner, 'Owner');
+  await checkRole(owner, 'Owner');
+  await button(await menu(owner), 'Paper books').click();
+  await owner.getByLabel('Open saved draft').setInputFiles(await file.path());
+  await expect(owner.getByLabel('Select a customer')).toBeVisible();
+  await inside(owner, 'Review opening balances').click();
+  await expect(owner.locator('main')).toContainText('₹12,595');
+  await owner.getByRole('checkbox').check();
+  await inside(owner, 'Check with station').click();
+  const name = owner.getByLabel(/Type the station name/);
+  await expect(name).toBeVisible();
+  await expect(inside(owner, 'Import customer accounts')).toBeDisabled();
+  await name.fill('Fixture A North');
+  owner.once('dialog', (dialog) => dialog.accept());
+  await inside(owner, 'Import customer accounts').click();
+  await expect(owner.getByRole('heading', { name: 'Customer accounts imported' })).toBeVisible();
+  await inside(owner, 'View accounts').click();
+  const account = owner.getByRole('button').filter({ hasText: 'Sample Haulage' });
+  await expect(account).toContainText('₹1,520');
+  await account.click();
+  await inside(owner, 'Statement').click();
+  await inside(owner, 'Paper register').click();
+  const panel = owner.getByRole('region', { name: 'Statements' });
+  await expect(panel).toContainText('Balance at transfer');
+  await expect(panel).toContainText('₹1,520');
+  await expect(panel).toContainText(/waiv/i);
+});

@@ -128,6 +128,7 @@ String postingName(String kind, bool te) {
     'PAYMENT' => ('Principal payment', 'అసలు చెల్లింపు'),
     'INTEREST' => ('Interest charged', 'వడ్డీ విధింపు'),
     'INTEREST_PAYMENT' => ('Interest payment', 'వడ్డీ చెల్లింపు'),
+    'WAIVER' => ('Interest waived', 'వడ్డీ మాఫీ'),
     'RATE' => ('Rate change', 'వడ్డీ రేటు మార్పు'),
     'OPENING_PRINCIPAL' => ('Opening principal', 'ప్రారంభ అసలు'),
     'OPENING_INTEREST' => ('Opening interest', 'ప్రారంభ వడ్డీ'),
@@ -151,6 +152,7 @@ String statementCsv(Json v, String station, Json account, bool te) {
   }
 
   String amount(int n) => n > 0 ? decimal(n) : '';
+  final paper = v['month'] == 'paper';
   int running = v['openingP'] + v['openingI'];
   final table = <List<Object?>>[
     [
@@ -162,7 +164,7 @@ String statementCsv(Json v, String station, Json account, bool te) {
     ],
     [
       t('Period', 'కాలం'),
-      v['month'] == 'paper'
+      paper
           ? t('Paper register', 'పాత ఖాతా పుస్తకం')
           : v['month'] == 'all'
           ? t('Full ledger', 'పూర్తి ఖాతా పుస్తకం')
@@ -176,14 +178,18 @@ String statementCsv(Json v, String station, Json account, bool te) {
       t('Interest INR', 'వడ్డీ INR'),
       t('Total INR', 'మొత్తం INR'),
     ],
+    // Opening principal and interest already have their own dated archive rows.
+    if (!paper)
+      [
+        t('Opening balance', 'ప్రారంభ బకాయి'),
+        decimal(v['openingP']),
+        decimal(v['openingI']),
+        decimal(running),
+      ],
     [
-      t('Opening balance', 'ప్రారంభ బకాయి'),
-      decimal(v['openingP']),
-      decimal(v['openingI']),
-      decimal(running),
-    ],
-    [
-      t('Closing balance', 'ముగింపు బకాయి'),
+      paper
+          ? t('Balance at transfer', 'బదిలీ సమయానికి బకాయి')
+          : t('Closing balance', 'ముగింపు బకాయి'),
       decimal(v['closingP']),
       decimal(v['closingI']),
       decimal(v['closingP'] + v['closingI']),
@@ -200,11 +206,11 @@ String statementCsv(Json v, String station, Json account, bool te) {
       t('Method', 'పద్ధతి'),
       t('Vehicle', 'వాహనం'),
       t('Receipt ID', 'రసీదు ID'),
-      v['month'] == 'paper'
+      paper
           ? t('Entry number', 'నమోదు సంఖ్య')
           : t('Transaction ID', 'లావాదేవీ ID'),
       t('Reverses ID', 'రివర్సల్ ID'),
-      v['month'] == 'paper' ? t('Reference', 'వివరం') : t('Reason', 'కారణం'),
+      paper ? t('Reference', 'వివరం') : t('Reason', 'కారణం'),
     ],
     for (final r in rows(v, 'rows'))
       [
@@ -401,28 +407,37 @@ class _AccountStatementState extends State<AccountStatement> {
         if (paper)
           Text(
             t(
-              'These old entries explain the opening balance. They are not charged again.',
-              'ఈ పాత లావాదేవీలు ప్రారంభ బకాయిలో ఉన్నాయి. మళ్లీ బకాయికి చేరవు.',
+              'These old entries explain the opening balance. For amounts due today, open the monthly statement.',
+              'ఈ పాత లావాదేవీలు ప్రారంభ బకాయిలో ఉన్నాయి. ప్రస్తుత బకాయి కోసం నెలవారీ స్టేట్‌మెంట్ చూడండి.',
             ),
           ),
         const SizedBox(height: 8),
         for (final item in [
-          (
-            t('Opening balance', 'ప్రారంభ బకాయి'),
-            v['openingP'] + v['openingI'],
-          ),
-          (
-            t('Net principal change', 'అసలులో మార్పు'),
-            v['closingP'] - v['openingP'],
-          ),
-          (
-            t('Net interest change', 'వడ్డీలో మార్పు'),
-            v['closingI'] - v['openingI'],
-          ),
-          (
-            t('Closing balance', 'ముగింపు బకాయి'),
-            v['closingP'] + v['closingI'],
-          ),
+          if (paper) ...[
+            (t('Principal at transfer', 'బదిలీ సమయానికి అసలు'), v['closingP']),
+            (t('Interest at transfer', 'బదిలీ సమయానికి వడ్డీ'), v['closingI']),
+            (
+              t('Balance at transfer', 'బదిలీ సమయానికి బకాయి'),
+              v['closingP'] + v['closingI'],
+            ),
+          ] else ...[
+            (
+              t('Opening balance', 'ప్రారంభ బకాయి'),
+              v['openingP'] + v['openingI'],
+            ),
+            (
+              t('Net principal change', 'అసలులో మార్పు'),
+              v['closingP'] - v['openingP'],
+            ),
+            (
+              t('Net interest change', 'వడ్డీలో మార్పు'),
+              v['closingI'] - v['openingI'],
+            ),
+            (
+              t('Closing balance', 'ముగింపు బకాయి'),
+              v['closingP'] + v['closingI'],
+            ),
+          ],
         ])
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 5),
