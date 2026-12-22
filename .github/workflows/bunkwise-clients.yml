@@ -76,7 +76,13 @@ jobs:
           git clone --depth 1 --branch 3.50.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 493b58a7f990b9f69491a0116208c713946ece77
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - run: flutter pub get --enforce-lockfile
+      - name: Fetch locked Flutter dependencies with bounded download retries
+        run: |
+          for attempt in 1 2 3; do
+            if flutter pub get --enforce-lockfile; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
       - run: dart analyze
         if: matrix.target == 'Android'
       - run: flutter test

@@ -20,9 +20,17 @@ floating point is used. The denominator remains 365 on February 29.
 
 ## Principal basis and business date
 
-Only posted `FUEL_CREDIT` principal lots are eligible. Existing interest,
+Eligible principal includes posted fuel credit and the unpaid principal carried
+from an approved [paper register](paper-register/README.md). Existing interest,
 interest-income entries, fees, total due, and earlier interest charges are
 never principal inputs. Consequently interest does not compound.
+
+For paper accounts, choose either the written interest or a reconstruction
+using daily simple interest through the evening before handover. The latter
+uses the after-grace rule and dated rate changes. The opening balance uses
+whole paise, with fractional carry restarting at zero. This may differ by one
+paise from uninterrupted accrual across the switch. New interest accrues on
+unpaid principal from handover, retaining the original debit dates for aging.
 
 Every principal-affecting ledger transaction stores an immutable
 `business_date`, derived from `occurred_at` in the posting station's validated

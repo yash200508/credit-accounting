@@ -2,6 +2,14 @@
 
 A station can start from paper alone. The owner can enter the register directly in the web app, or prepare a private JSON file with the optional CSV templates below. For the first rehearsal use invented names, numbers, amounts and pages in the test environment. Keep actual registers, exports and photographs off Git and out of public chat.
 
+## Practice first
+
+Open the [offline demo](../../output/demo/Bunkwise.html) in a browser. Select **Owner → profile menu → Paper books → Try a sample book → Review opening balances**. The result should match ₹8,000 in principal and ₹45 in interest. Change the paper interest to ₹44 to see a mismatch. Practice cannot post balances.
+
+To transcribe entries, choose **New blank draft**, then **Photo or PDF**. View a JPEG or PNG alongside the form, or open a PDF in a separate tab. Use one page at a time, up to 10 MB. Enter the information manually. The viewer does not recognize handwriting. **Save draft** downloads a plain file without the images. Store that file on a private, encrypted device. Use **Open draft or register JSON** to continue later. Keep each original page identifiable by its book, page and line number.
+
+After an approved business handover, the owner can optionally store a private copy of an original page if the station's private file storage has been configured. This is a separate, explicit upload. The station should keep its own backup of the originals.
+
 ## 1. Pick the handover date
 
 Choose the first day the station will use Bunkwise. Close the paper day book through the previous evening. Keep the books, number the pages, and mark the last receipt included. Preserve an independent backup of the records. Have a second person compare every customer balance, unpaid supplier amount, bank balance, counted cash, opening tank volume and meter reading against the originals.

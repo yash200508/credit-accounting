@@ -58,3 +58,33 @@ test('owner reviews a paper register, corrects a mismatch and keeps practice dat
   await menu(page);
   await expect(button(page, 'Paper books')).toHaveCount(0);
 });
+
+test('the owner can read a page locally and choose written interest without adding a calculated charge', async ({
+  page,
+}) => {
+  await menu(page);
+  await button(page, 'Paper books').click();
+  await inside(page, 'Try a sample book').click();
+  const file = page.getByLabel('Photo or PDF');
+  const image = await page.locator('main h1, main h2').first().screenshot();
+  await file.setInputFiles({ name: 'page.png', mimeType: 'image/png', buffer: image });
+  const photo = page.getByRole('img', { name: 'Book page' });
+  await expect(photo).toBeVisible();
+  await expect(photo).toHaveAttribute('src', /^blob:/);
+  await inside(page, 'Close page').click();
+  await file.setInputFiles({
+    name: 'register.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%%EOF'),
+  });
+  await expect(page.getByRole('link', { name: 'Open PDF in new tab' })).toHaveAttribute('href', /^blob:/);
+  await inside(page, 'Close page').click();
+  await page.getByLabel('Past interest').selectOption('recorded');
+  // No interest was written on the two sample rows.
+  await page.getByLabel('Paper interest due ₹').fill('0');
+  await inside(page, 'Review opening balances').click();
+  await expect(page.getByText('Matched', { exact: true })).toBeVisible();
+  await expect(page.locator('main')).toContainText('₹8,000 + ₹0');
+  await expect(inside(page, 'Post opening books')).toHaveCount(0);
+  await fits(page);
+});
