@@ -392,6 +392,7 @@ test('manager hands a three-account draft to the owner for a single customer-onl
   await checkRole(manager, 'Manager');
   await button(manager, 'Accounts').first().click();
   await inside(manager, 'Import old customer accounts').click();
+  await expect(manager.getByRole('region', { name: 'Google Forms inbox' })).toHaveCount(0);
   await inside(manager, 'Excel / CSV').click();
   const [sheet] = await Promise.all([manager.waitForEvent('download'), inside(manager, 'Excel').click()]);
   await manager.getByLabel('Choose Excel or CSV').setInputFiles({
@@ -454,4 +455,92 @@ test('manager hands a three-account draft to the owner for a single customer-onl
   await expect(panel).toContainText('Balance at transfer');
   await expect(panel).toContainText('₹1,520');
   await expect(panel).toContainText(/waiv/i);
+});
+
+test('Google Forms waits for complete history and fresh owner approval', async ({ browser }) => {
+  const owner = await openLogin(browser, true);
+  await signIn(owner, 'Owner');
+  await checkRole(owner, 'Owner');
+  await button(await menu(owner), 'Paper books').click();
+  const inbox = owner.getByRole('region', { name: 'Google Forms inbox' });
+  await button(inbox, 'Connect Google Sheets').click();
+  const sourceId = 'Fixture_Responses_Sheet';
+  await inbox
+    .getByLabel('Response spreadsheet link')
+    .fill('https://docs.google.com/spreadsheets/d/' + sourceId + '/edit');
+  const [linked] = await Promise.all([
+    owner.waitForResponse(
+      (r) =>
+        r.url() === api + '/rest/v1/rpc/sheet_inbox' &&
+        r.request().method() === 'POST' &&
+        r.request().postDataJSON().p_action === 'connect',
+    ),
+    button(inbox, 'Create setup code').click(),
+  ]);
+  expect(linked.ok()).toBe(true);
+  const token = (await linked.json()).token;
+  const apikey = await linked.request().headerValue('apikey');
+  if (!apikey || !token) throw Error('Missing local connection');
+  const send = async (rows: { row: number; cells: string[] }[]) => {
+    const r = await owner.request.post(api + '/rest/v1/rpc/sheet_receive', {
+      maxRedirects: 0,
+      headers: { apikey },
+      data: { p_sheet: sourceId, p_token: token, p_rows: rows },
+    });
+    expect(r.ok()).toBe(true);
+    await button(inbox, 'Refresh inbox').click();
+  };
+  const who = ['Sample Sheet Account', '', 'Synthetic address'];
+  const now = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const past = (n: number) => new Date(Date.parse(now) - n * 86400000).toISOString().slice(0, 10);
+  const purchase = {
+    row: 3,
+    cells: [...who, ...Array(12).fill(''), past(10), 'CREDIT', '10000', '', 'UI-1'],
+  };
+  await send([
+    {
+      row: 2,
+      cells: [
+        ...who,
+        'Fixture page',
+        '25000',
+        '30',
+        '0',
+        '18.25',
+        'calculate',
+        '8000',
+        '45',
+        'full',
+        ...Array(8).fill(''),
+      ],
+    },
+  ]);
+  await expect(inbox).toContainText('Waiting for this customer');
+  await expect(button(inbox, 'Review customer')).toHaveCount(0);
+  await send([purchase]);
+  await expect(inbox).toContainText('2 pending');
+  await button(inbox, 'Review customer').click();
+  await expect(owner.locator('.credit-report')).toContainText('Check balance or limit');
+  const payment = { row: 4, cells: [...who, ...Array(12).fill(''), past(5), 'PAYMENT', '2000', '', 'UI-2'] };
+  await send([payment]);
+  await expect(owner.locator('.credit-report')).toContainText('Responses changed');
+  await send([payment]);
+  await expect(inbox).toContainText('3 pending');
+  await button(inbox, 'Review customer').click();
+  await expect(owner.locator('.credit-report')).toContainText('₹8,000 + ₹45');
+  await owner.getByRole('checkbox').check();
+  await inside(owner, 'Check with station').click();
+  await owner.getByLabel(/Type the station name/).fill('Fixture A North');
+  owner.once('dialog', (dialog) => dialog.accept());
+  await inside(owner, 'Import customer accounts').click();
+  await expect(owner.getByRole('heading', { name: 'Customer accounts imported' })).toBeVisible();
+  await inside(owner, 'Return to Google Forms inbox').click();
+  await expect(inbox).toContainText('0 pending');
+  await send([purchase, payment]);
+  await expect(inbox).toContainText('0 pending');
+  await button(inbox, 'Sync settings').click();
+  owner.once('dialog', (dialog) => dialog.accept());
+  await button(inbox, 'Disconnect').click();
+  await expect(button(inbox, 'Connect Google Sheets')).toBeVisible();
+  await signOut(owner);
 });

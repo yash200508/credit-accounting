@@ -79,9 +79,21 @@ const patterns = {
     'This date, entry type and reference already exist for this account. Check the page and line.',
     'ఈ ఖాతాలో తేదీ, నమోదు రకం, రిఫరెన్స్ మళ్లీ వచ్చాయి. పేజీ, వరుస చూడండి.',
   ],
+  missingProfile: [
+    'Waiting for customer details with the same name and phone or address.',
+    'అదే పేరు, ఫోన్ లేదా చిరునామాతో ఖాతాదారు వివరాలు ఇవ్వాలి.',
+  ],
+  missingEntries: [
+    'Waiting for this customer’s transactions. Enter each one separately in the form.',
+    'ఈ ఖాతాదారు లావాదేవీలు ఇవ్వాలి. ఫారమ్‌లో ఒక్కొక్కటి వేర్వేరుగా నమోదు చేయండి.',
+  ],
+  conflict: [
+    'Conflicting customer details. Check the name, phone and address before approving.',
+    'ఖాతాదారు వివరాలు సరిపోలడం లేదు. ఆమోదించే ముందు పేరు, ఫోన్, చిరునామా తనిఖీ చేయండి.',
+  ],
 };
 type Issue = keyof typeof patterns;
-class UploadError extends Error {
+export class UploadError extends Error {
   constructor(
     readonly code: Issue,
     readonly row = 0,
@@ -345,6 +357,11 @@ function date(value: string, cutover: string, row: number) {
   return value;
 }
 
+export function importPhone(mobile: string) {
+  const raw = mobile.replace(/[ ()-]/g, '');
+  return mobile ? stationPhone(/^91\d{10}$/.test(raw) ? '+' + raw : mobile) : '';
+}
+
 function parse(lines: Line[], cutover: string, source: string): Book {
   const header = lines.shift();
   const numbered = header?.values[0] === 'account_no';
@@ -388,8 +405,7 @@ function parse(lines: Line[], cutover: string, source: string): Book {
       newRate,
       ref,
     ] = v.slice(3);
-    const raw = mobile.replace(/[ ()-]/g, '');
-    const phone = mobile ? stationPhone(/^91\d{10}$/.test(raw) ? '+' + raw : mobile) : '';
+    const phone = importPhone(mobile);
     check(phone !== null, 'account', row);
     if (numbered) check(/^[1-9]\d{0,8}$/.test(v[0]), 'account', row);
     else check(name && (phone || address) && address.length <= 240, 'identity', row);
@@ -477,6 +493,30 @@ function parse(lines: Line[], cutover: string, source: string): Book {
     check(account.profile.scope === 'opening' || account.history.length > 0, 'scope', row);
   }
   return book;
+}
+
+// Form submissions arrive separately. Preserve their sheet row numbers so that
+// validation errors point to the original response even if details came last.
+export function readSheetAccount(rows: { row: number; cells: string[] }[], cutover: string): Book {
+  check(rows.length && rows.length < maxRows, 'size');
+  const lines = rows.map(({ row, cells }) => {
+    check(cells.length === columns.length && cells.every((v) => typeof v === 'string'), 'columns', row);
+    const values = cells.map((value) => value.trim());
+    check(values[0] && (values[1] || values[2]), 'identity', row);
+    return { row, values };
+  });
+  const profiles = lines.filter(({ values }) => values.slice(3, controls).some(Boolean));
+  check(profiles.length, 'missingProfile', lines[0].row);
+  check(profiles.length === 1, 'conflict', profiles[1]?.row);
+  const profile = profiles[0];
+  const history = lines.filter((line) => line !== profile);
+  if (['full', 'partial'].includes(profile.values[columns.indexOf('scope')]))
+    check(history.length || profile.values.slice(controls).some(Boolean), 'missingEntries', profile.row);
+  return parse(
+    [{ row: 1, values: [...columns] }, profile, ...history],
+    cutover,
+    'Google Forms rows ' + lines[0].row + '-' + lines.at(-1)!.row,
+  );
 }
 
 export async function readCreditFile(file: File, cutover: string): Promise<Book> {

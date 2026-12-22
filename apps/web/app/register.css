@@ -4,6 +4,62 @@
   gap: 18px;
   align-items: start;
 }
+.sheet-inbox,
+.sheet-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sheet-inbox h2,
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sheet-inbox h2 svg {
+  color: var(--tone);
+}
+.sheet-inbox small {
+  display: block;
+  line-height: 1.6;
+}
+.sheet-inbox .sheet-warn {
+  color: var(--warning);
+}
+.sheet-group {
+  border-top: 1px solid var(--line);
+  padding: 14px 0 0;
+}
+.sheet-group summary {
+  cursor: pointer;
+  color: var(--tone);
+  padding: 10px 0;
+  font-weight: 700;
+  font-size: 14px;
+}
+.sheet-group details .between {
+  padding: 6px 0;
+}
+.sheet-inbox .between > div:first-child,
+.sheet-group details small {
+  min-width: 0;
+  flex: 1 1 210px;
+}
+.sheet-inbox ol {
+  margin: 0;
+  padding-inline-start: 1.5rem;
+}
+.sheet-inbox li {
+  padding-block: 4px;
+  line-height: 1.65;
+}
+.sheet-inbox input {
+  display: block;
+  margin-top: 6px;
+}
+.sheet-inbox button {
+  white-space: normal;
+}
 .credit-book .credit-note {
   display: flex;
   align-items: center;

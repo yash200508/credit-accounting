@@ -12,6 +12,8 @@ An owner or manager can open **Accounts → Import old customer accounts** on th
 
 Give the register a recognizable name. Set **Transfer date** to the first day of new accounting for those customers. Entries belong to earlier dates. Include all records through the previous evening. An owner can import into a new customer or select an eligible unused account under **Import into**. Do not overlay an account already in use.
 
+- **Google Forms** sends new responses from a private Google response sheet to the owner's inbox. See [Connect Google Forms](google-forms-inbox.md) for the one-time setup. Only the owner can link a sheet, read pending responses and decide what to import.
+
 ## 2. Choose the history for each customer
 
 | History | Enter | Example in the downloadable template |

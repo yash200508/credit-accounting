@@ -4,6 +4,7 @@ import { dateKey, Empty, PageTitle, useApp, type T } from './kit';
 import { money } from './data';
 import { preview, type Book, type Review, type Row } from './paper';
 import { ScanReader, saveFile } from './scan-reader';
+import { SheetInbox, type SheetSelection } from './sheet-inbox';
 import {
   chooseExisting,
   creditDraftVersion,
@@ -119,6 +120,9 @@ function CustomerDraft() {
   const [reading, loading] = useState(false),
     [posted, done] = useState(false);
   const report = useRef<HTMLDivElement>(null);
+  const [selection, selectResponses] = useState<SheetSelection>();
+  const [version, setVersion] = useState('');
+  const stale = !!selection && version !== selection.version;
   const { profile: p, history } = book.accounts[index];
   const amounts = (review?.checks || []).reduce(
     (tot, r) => ({ p: tot.p + r.principal, i: tot.i + r.interest }),
@@ -161,12 +165,26 @@ function CustomerDraft() {
     clearReview();
   }
   function replace(next: Book, example = false) {
+    selectResponses(undefined);
     setBook(next);
     practice(example);
     mark(false);
     select(0);
     page(0);
     clearReview();
+  }
+  function reviewResponses(next: Book, batch: SheetSelection) {
+    if (!mayReplace()) return false;
+    replace(next);
+    selectResponses(batch);
+    pick('manual');
+    try {
+      show(preview(normalizeCreditBook(next)));
+    } catch (e) {
+      warn(issueText(e, t));
+    }
+    focusReport();
+    return true;
   }
   function mayReplace() {
     return !dirty || confirm(t('Replace the unsaved customer draft?', 'భద్రపరచని ఖాతా ముసాయిదా మార్చాలా?'));
@@ -292,7 +310,7 @@ function CustomerDraft() {
     focusReport();
   }
   async function verify() {
-    if (!review?.matched || previewOnly || !verified) return;
+    if (stale || !review?.matched || previewOnly || !verified) return;
     try {
       if (book.cover.cutover !== dateKey(Date.now(), s.timeZone)) throw Error('DAY');
       const input = normalizeCreditBook(book);
@@ -321,7 +339,15 @@ function CustomerDraft() {
     }
   }
   async function post() {
-    if (!owner || previewOnly || !review?.review || !review.matched || !verified || name !== s.station)
+    if (
+      stale ||
+      !owner ||
+      previewOnly ||
+      !review?.review ||
+      !review.matched ||
+      !verified ||
+      name !== s.station
+    )
       return;
     if (
       !confirm(
@@ -335,6 +361,7 @@ function CustomerDraft() {
     const result = await run('credit_book_commit', {
       book: normalizeCreditBook(book),
       review: review.review,
+      ...(selection && { sheet: selection }),
       confirm: name,
     });
     if (result?.posted) {
@@ -351,6 +378,16 @@ function CustomerDraft() {
           {book.accounts.length} {t('customers', 'ఖాతాదారులు')} · {t('Principal', 'అసలు')} {money(amounts.p)} ·{' '}
           {t('Interest', 'వడ్డీ')} {money(amounts.i)}
         </p>
+        {selection && (
+          <button
+            onClick={() => {
+              replace(emptyCreditBook(today));
+              done(false);
+            }}
+          >
+            {t('Return to Google Forms inbox', 'Google ఫారమ్‌ల ఇన్‌బాక్స్‌కు తిరిగి వెళ్ళండి')}
+          </button>
+        )}
         <button className="primary" onClick={() => go('accounts')}>
           {t('View accounts', 'ఖాతాలు చూడండి')}
         </button>
@@ -367,7 +404,7 @@ function CustomerDraft() {
         >
           {t('New blank draft', 'కొత్త ముసాయిదా')}
         </button>
-        <button disabled={locked} onClick={save}>
+        <button disabled={locked || !!selection} onClick={save}>
           <Download />
           {t('Save draft', 'ముసాయిదా భద్రపరచు')}
         </button>
@@ -397,6 +434,28 @@ function CustomerDraft() {
             {t('Try a sample book', 'నమూనా పుస్తకం చూడండి')}
           </button>
         </div>
+        {owner && client && (
+          <SheetInbox
+            today={today}
+            locked={locked}
+            selected={selection}
+            onVersion={setVersion}
+            onReview={reviewResponses}
+          />
+        )}
+        {selection && (
+          <div className="credit-note">
+            <b>
+              {t('Reviewing Google Forms responses', 'Google ఫారమ్‌ల తనిఖీ')} · {selection.ids.length}
+            </b>
+            <small>
+              {t(
+                'The inbox keeps the original responses. Draft edits apply only when you approve.',
+                'ఇన్‌బాక్స్‌లో అసలు సమాధానాలు ఉంటాయి. మార్పులు ఆమోదం తరువాతే వర్తిస్తాయి.',
+              )}
+            </small>
+          </div>
+        )}
         <fieldset className="paper-edit" disabled={locked}>
           <div className="paper-layout">
             <div className="stack paper-aside">
@@ -497,7 +556,7 @@ function CustomerDraft() {
                     {t('Customers', 'ఖాతాదారులు')} · {book.accounts.length}
                   </h2>
                   <button
-                    disabled={book.accounts.length >= 1000}
+                    disabled={!!selection || book.accounts.length >= 1000}
                     onClick={() =>
                       update(() => {
                         select(book.accounts.length);
@@ -838,7 +897,15 @@ function CustomerDraft() {
                           )}
                         </small>
                       )}
-                      {!previewOnly && review.matched && !issue && (
+                      {stale && (
+                        <p className="danger" role="alert">
+                          {t(
+                            'Responses changed. Reopen the customer from the inbox before approving.',
+                            'సమాధానాలు మారాయి. ఆమోదించే ముందు ఇన్‌బాక్స్ నుంచి మళ్లీ తెరవండి.',
+                          )}
+                        </p>
+                      )}
+                      {!stale && !previewOnly && review.matched && !issue && (
                         <>
                           <label className="credit-confirm">
                             <input

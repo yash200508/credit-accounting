@@ -402,6 +402,11 @@ export function Login({
 }
 export function message(err: unknown, t: T, payment?: number) {
   const reason = String((err as { message?: string })?.message);
+  if (/BUNK_SHEET_STALE/.test(reason))
+    return t(
+      'The inbox changed. Refresh it and review the customer again.',
+      'ఇన్‌బాక్స్ మారింది. తాజా వివరాలతో ఖాతాను మళ్లీ తనిఖీ చేయండి.',
+    );
   if (/BUNK_CREDIT_BOOK_USED/.test(reason))
     return t(
       'This account already has activity or an import. Review its ledger before continuing.',
