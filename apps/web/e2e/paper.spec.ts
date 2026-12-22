@@ -107,7 +107,9 @@ test('accounts lets managers review opening balances and partial history without
   await button(page, 'Accounts').first().click();
   await inside(page, 'Import old customer accounts').click();
   await inside(page, 'Opening balance only').click();
+  await expect(page.getByLabel('Old account no.')).toHaveCount(0);
   await page.getByLabel('Customer name').fill('Sample customer');
+  await page.getByLabel('Address', { exact: true }).fill('Test Street 4');
   await page.getByLabel('Book and page').fill('Page 3');
   await page.getByLabel('Opening date').fill('2025-01-12');
   await page.getByLabel('Opening principal ₹').fill('1000');

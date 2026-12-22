@@ -38,10 +38,15 @@ function issueText(e: unknown, t: T) {
       'Use a balance date before the transfer date and no later than the first entry.',
       'ప్రారంభ బకాయి తేదీ మార్పు తేదీకి ముందు, మొదటి నమోదు తేదీకి మించకుండా ఉండాలి.',
     ),
-    ACCOUNT: t(
-      'Check the old account number, mobile and interest method.',
-      'పాత ఖాతా సంఖ్య, ఫోన్, వడ్డీ విధానం తనిఖీ చేయండి.',
+    IDENTITY: t(
+      'Enter a phone number or address so this customer can be identified.',
+      'ఖాతాదారుని గుర్తించడానికి ఫోన్ నంబర్ లేదా చిరునామా ఇవ్వండి.',
     ),
+    ADDRESS: t(
+      'Enter the address on one line, up to 500 characters.',
+      'చిరునామా ఒకే వరుసలో 500 అక్షరాల వరకు ఇవ్వండి.',
+    ),
+    ACCOUNT: t('Check the customer, phone number and interest method.', 'ఖాతాదారు, ఫోన్, వడ్డీ విధానం తనిఖీ చేయండి.'),
     AMOUNT: t(
       'Use valid positive amounts or zero. Use up to two decimals for rupees and percentages.',
       'సున్నా లేదా సరైన మొత్తం ఇవ్వండి. రూపాయలు, శాతాలకు రెండు దశాంశాలు వాడండి.',
@@ -55,8 +60,8 @@ function issueText(e: unknown, t: T) {
       'నమోదు రకం, మొత్తం చూడండి. కొనుగోలు, చెల్లింపు సున్నా కంటే ఎక్కువ ఉండాలి.',
     ),
     DUPLICATE: t(
-      'A customer number, mobile or existing account appears twice.',
-      'ఖాతా సంఖ్య, ఫోన్ లేదా ఖాతా మళ్లీ వచ్చింది.',
+      'More than one entry matches this customer or phone. Check the names and addresses.',
+      'అదే ఖాతాదారు లేదా ఫోన్ మళ్లీ వచ్చింది. పేర్లు, చిరునామాలు తనిఖీ చేయండి.',
     ),
     REPEATED_LINE: t(
       'Two entries share a date, type and reference. Check the book page and line.',
@@ -523,7 +528,10 @@ function CustomerDraft() {
                       >
                         {book.accounts.map((a, i) => (
                           <option key={i} value={i}>
-                            {a.profile.legacyId} · {a.profile.name || t('New customer', 'కొత్త ఖాతా')}
+                            {a.profile.name || t('New customer', 'కొత్త ఖాతా')}
+                            {a.profile.phone || a.profile.address
+                              ? ' · ' + (a.profile.phone || a.profile.address)
+                              : ''}
                           </option>
                         ))}
                       </select>
@@ -563,7 +571,7 @@ function CustomerDraft() {
                       )
                       .map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.name} · {c.phone}
+                          {[c.name, c.phone, c.address].filter(Boolean).join(' · ')}
                         </option>
                       ))}
                     {p.customerId && !s.customers.some((c) => c.id === p.customerId) && (
@@ -580,7 +588,13 @@ function CustomerDraft() {
                 <div className="paper-fields">
                   {field(p, 'name', t('Customer name', 'ఖాతాదారు పేరు'), 'text', !!p.customerId)}
                   {field(p, 'phone', t('Mobile if known', 'ఫోన్ తెలిస్తే'), 'tel', !!p.customerId)}
-                  {field(p, 'legacyId', t('Old account no.', 'పాత ఖాతా సంఖ్య'), 'count')}
+                  {field(
+                    p,
+                    'address',
+                    t('Address', 'చిరునామా'),
+                    'text',
+                    !!(p.customerId && s.customers.find((c) => c.id === p.customerId)?.address),
+                  )}
                   {field(p, 'bookRef', t('Book and page', 'పుస్తకం, పేజీ'), 'text')}
                 </div>
                 <h3>{t('How much history do you have?', 'ఎంత చరిత్ర అందుబాటులో ఉంది?')}</h3>
@@ -792,6 +806,9 @@ function CustomerDraft() {
                           >
                             <span>
                               {account.name} · {money(r.principal)} + {money(r.interest)}
+                              <small style={{ overflowWrap: 'anywhere' }}>
+                                {[account.phone, account.address].filter(Boolean).join(' · ')}
+                              </small>
                               <small>
                                 {t('Annual rate after transfer', 'బదిలీ తర్వాత వార్షిక వడ్డీ')} ·{' '}
                                 {(r.rateBps ?? 0) / 100}%

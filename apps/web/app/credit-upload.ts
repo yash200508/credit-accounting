@@ -4,11 +4,11 @@ import { scaled, stationPhone } from './data';
 import { blank, newProfile, type Book } from './paper';
 
 // One plain table for both formats. The first line for an account holds its
-// terms and paper totals. Continuation lines use only account_no + movement.
+// terms and paper totals. Later lines repeat the identity and movement.
 const columns = [
-  'account_no',
   'name',
   'mobile',
+  'address',
   'book_ref',
   'limit_rs',
   'due_days',
@@ -27,6 +27,7 @@ const columns = [
   'rate_percent',
   'reference',
 ] as const;
+const previousColumns = ['account_no', 'name', 'mobile', ...columns.slice(3)];
 const controls = columns.indexOf('date');
 const maxRows = 10001; // plus the header
 const patterns = {
@@ -51,8 +52,12 @@ const patterns = {
     'నమూనా శీర్షికలు, వరుస క్రమం, CSV కొటేషన్ గుర్తులు చూడండి. ఖాళీ కాలమ్‌లు కూడా ఉంచండి.',
   ],
   account: [
-    'Check account number, name, mobile, book reference and terms. Enter each profile only once.',
-    'ఖాతా సంఖ్య, పేరు, ఫోన్, పేజీ, నిబంధనలు చూడండి. ఖాతా వివరాలు ఒక్కసారే ఇవ్వండి.',
+    'Check name, mobile, address, book reference and terms. Enter each profile only once.',
+    'పేరు, ఫోన్, చిరునామా, పేజీ, నిబంధనలు చూడండి. ఖాతా వివరాలు ఒక్కసారే ఇవ్వండి.',
+  ],
+  identity: [
+    'Repeat the same name and mobile on every row. Without a mobile, repeat the name and full address.',
+    'ప్రతి వరుసలో ఒకే పేరు, ఫోన్ ఇవ్వండి. ఫోన్ లేకపోతే పేరు, పూర్తి చిరునామా మళ్లీ ఇవ్వండి.',
   ],
   date: [
     'Use YYYY-MM-DD before handover. Keep entries in order from the opening date.',
@@ -342,7 +347,9 @@ function date(value: string, cutover: string, row: number) {
 
 function parse(lines: Line[], cutover: string, source: string): Book {
   const header = lines.shift();
-  check(header && columns.every((col, i) => header.values[i] === col), 'columns', header?.row);
+  const numbered = header?.values[0] === 'account_no';
+  const expected = numbered ? previousColumns : columns;
+  check(header && expected.every((col, i) => header.values[i] === col), 'columns', header?.row);
   const book = blank(cutover);
   book.cover.bookRef =
     source
@@ -351,6 +358,7 @@ function parse(lines: Line[], cutover: string, source: string): Book {
       .trim()
       .slice(0, 120) || 'Credit book';
   const accounts = new Map<string, { account: Book['accounts'][number]; row: number }>();
+  const byAddress = new Map<string, boolean>();
   const phones = new Set<string>(),
     seen = new Set<string>();
   for (const { row, values: v } of lines) {
@@ -360,10 +368,8 @@ function parse(lines: Line[], cutover: string, source: string): Book {
       'cells',
       row,
     );
+    const [name, mobile, address] = numbered ? [v[1], v[2], ''] : v;
     const [
-      id,
-      name,
-      mobile,
       bookRef,
       limit,
       due,
@@ -381,9 +387,15 @@ function parse(lines: Line[], cutover: string, source: string): Book {
       paid,
       newRate,
       ref,
-    ] = v;
-    check(/^[1-9]\d{0,8}$/.test(id), 'account', row);
-    if (v.slice(1, controls).some(Boolean)) {
+    ] = v.slice(3);
+    const raw = mobile.replace(/[ ()-]/g, '');
+    const phone = mobile ? stationPhone(/^91\d{10}$/.test(raw) ? '+' + raw : mobile) : '';
+    check(phone !== null, 'account', row);
+    if (numbered) check(/^[1-9]\d{0,8}$/.test(v[0]), 'account', row);
+    else check(name && (phone || address) && address.length <= 240, 'identity', row);
+    // Never infer a customer from row order or from their name alone.
+    const id = numbered ? v[0] : phone || JSON.stringify([name, address]);
+    if (v.slice(numbered ? 1 : 3, controls).some(Boolean)) {
       check(
         !accounts.has(id) &&
           name &&
@@ -394,13 +406,18 @@ function parse(lines: Line[], cutover: string, source: string): Book {
         'account',
         row,
       );
-      const raw = mobile.replace(/[ ()-]/g, '');
-      const phone = mobile ? stationPhone(/^91\d{10}$/.test(raw) ? '+' + raw : mobile) : '';
-      check(phone !== null && (!phone || !phones.has(phone)), 'account', row);
+      check(!phone || !phones.has(phone), 'account', row);
       if (phone) phones.add(phone);
-      const account: Book['accounts'][number] = newProfile(Number(id));
+      if (address) {
+        const key = JSON.stringify([name, address].map((v) => v.replace(/\s+/g, ' ').toLowerCase()));
+        check(!byAddress.has(key) || (phone && byAddress.get(key)), 'identity', row);
+        byAddress.set(key, !!phone);
+      }
+      const account: Book['accounts'][number] = newProfile(numbered ? Number(id) : book.accounts.length + 1);
       account.profile = {
         ...account.profile,
+        autoId: numbered ? 'false' : 'true',
+        address,
         name,
         phone,
         bookRef,
@@ -424,7 +441,11 @@ function parse(lines: Line[], cutover: string, source: string): Book {
       book.accounts.push(account);
     }
     const item = accounts.get(id);
-    check(item, 'account', row);
+    check(item, numbered ? 'account' : 'identity', row);
+    if (!numbered) {
+      const customer = item.account.profile;
+      check(name === customer.name && (!address || address === customer.address), 'identity', row);
+    }
     if (!v.slice(controls).some(Boolean)) {
       check(item.row === row, 'entry', row);
       continue;
@@ -517,7 +538,7 @@ function workbook(rows: string[][]): Blob {
   const cols = columns
     .map(
       (name, i) =>
-        `<col min="${i + 1}" max="${i + 1}" width="${[1, 3, 19].includes(i) ? 26 : Math.max(15, name.length + 4)}" style="1" customWidth="1"/>`,
+        `<col min="${i + 1}" max="${i + 1}" width="${[0, 2, 3, 19].includes(i) ? 26 : Math.max(15, name.length + 4)}" style="1" customWidth="1"/>`,
     )
     .join('');
   const records = rows
@@ -545,13 +566,13 @@ function workbook(rows: string[][]): Blob {
 
 export function creditTemplate(format: 'xlsx' | 'csv', cutover: string): Blob {
   const past = (n: number) => new Date(Date.parse(cutover) - 86400000 * n).toISOString().slice(0, 10);
-  const gaps = Array<string>(controls - 1).fill('');
+  const gaps = Array<string>(controls - 3).fill('');
   const rows = [
     [...columns],
     [
-      '101',
       'Sample Transport',
       '',
+      'Sample Road 1',
       'Book A p1',
       '25000',
       '30',
@@ -570,11 +591,11 @@ export function creditTemplate(format: 'xlsx' | 'csv', cutover: string): Blob {
       '',
       'A1-1',
     ],
-    ['101', ...gaps, past(5), 'PAYMENT', '2000', '', 'A1-2'],
+    ['Sample Transport', '', 'Sample Road 1', ...gaps, past(5), 'PAYMENT', '2000', '', 'A1-2'],
     [
-      '102',
       'నమూనా రవాణా',
       '',
+      'నమూనా వీధి 2',
       'Book B p4',
       '10000',
       '30',
@@ -594,9 +615,9 @@ export function creditTemplate(format: 'xlsx' | 'csv', cutover: string): Blob {
       '',
     ],
     [
-      '103',
       'Sample Haulage',
       '',
+      'Sample Road 3',
       'Book C p2',
       '12000',
       '30',
@@ -615,7 +636,7 @@ export function creditTemplate(format: 'xlsx' | 'csv', cutover: string): Blob {
       '',
       'C2-1',
     ],
-    ['103', ...gaps, past(2), 'WAIVER', '5', '', 'C2-2'],
+    ['Sample Haulage', '', 'Sample Road 3', ...gaps, past(2), 'WAIVER', '5', '', 'C2-2'],
   ];
   if (format === 'xlsx') return workbook(rows);
   return new Blob(['\ufeff' + rows.map((r) => r.join(',')).join('\r\n') + '\r\n'], {

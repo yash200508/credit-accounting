@@ -16,9 +16,9 @@ Give the register a recognizable name. Set **Transfer date** to the first day of
 
 | History | Enter | Example in the downloadable template |
 | --- | --- | --- |
-| Complete history | Start from zero. Enter every dated purchase, payment and relevant interest movement. | 101 has ₹10,000 credit and a ₹2,000 payment. Ten days at 18.25% with the payment halfway through leave ₹8,000 principal and ₹45 interest. |
-| Opening balance only | Supply a dated outstanding principal and interest amount with no individual entries. Use written interest. | 102 carries ₹3,000 principal and ₹30 interest. |
-| Partial history | Supply the balance at the **start** of the opening date. Enter every later transaction, including any on that date. | 103 starts with ₹2,000 principal and ₹25 interest. A ₹500 repayment and ₹5 interest waiver leave ₹1,500 and ₹20. |
+| Complete history | Start from zero. Enter every dated purchase, payment and relevant interest movement. | Sample Transport has ₹10,000 credit and a ₹2,000 payment. Ten days at 18.25% with the payment halfway through leave ₹8,000 principal and ₹45 interest. |
+| Opening balance only | Supply a dated outstanding principal and interest amount with no individual entries. Use written interest. | నమూనా రవాణా carries ₹3,000 principal and ₹30 interest. |
+| Partial history | Supply the balance at the **start** of the opening date. Enter every later transaction, including any on that date. | Sample Haulage starts with ₹2,000 principal and ₹25 interest. A ₹500 repayment and ₹5 interest waiver leave ₹1,500 and ₹20. |
 
 Use a documented opening date. It determines the age of carried principal when the original debits are unavailable. If that date or the applicable terms are uncertain, stop and resolve them before posting.
 
@@ -30,11 +30,15 @@ Download an example first. Keep the headings and their order. Remove all sample 
 
 | Columns | What to enter |
 | --- | --- |
-| `account_no`, `name`, `mobile`, `book_ref` | Repeat the positive old account number on every row. Enter customer details once on the first line. Use text for phones. Leave an unknown phone blank. |
+| `name`, `mobile`, `address`, `book_ref` | No account number is required. Enter the name, mobile and address as written. Use text for phones and keep addresses within 240 characters. Enter the book and page on the first line only. |
 | `limit_rs`, `due_days`, `grace_days`, `annual_percent`, `mode` | Approved credit limit, payment days, grace days, starting annual percentage and either `recorded` or `calculate`. Enter 18 for 18%. |
 | `closing_principal_rs`, `closing_interest_rs` | The two independently checked paper totals through the evening before transfer. |
 | `scope`, `opening_date`, `opening_principal_rs`, `opening_interest_rs` | Use `full` with blank opening fields, or `opening` or `partial` with all three opening fields. Enter 0 explicitly for a zero amount. |
-| `date`, `kind`, `amount_rs`, `rate_percent`, `reference` | The first line may include a movement. For more movements, repeat only `account_no` and fill these last columns. Keep the intervening cells blank. |
+| `date`, `kind`, `amount_rs`, `rate_percent`, `reference` | The first line may hold the first movement, or you can leave these fields blank and start entries on the following line. For subsequent rows, repeat the customer's identity, leave `book_ref` through `opening_interest_rs` blank and fill the applicable movement fields. |
+
+Repeat the same name and phone on every transaction row. The address is optional on subsequent rows with a phone. If repeated, it must match. If the phone is unknown, leave it blank and repeat the **exact name and full address** on every row. Never substitute a made-up number. Resolve conflicting identities against the original paper before continuing. Enter each customer's terms and closing totals only once.
+
+The previous template with `account_no`, `name`, `mobile` as its first three headings remains supported. Only that older format requires repeating the old number on each movement row.
 
 Enter dates as YYYY-MM-DD in chronological order. Preserve the order of same-day transactions. Use rupee amounts with at most two decimal places, without currency signs or thousands separators. Keep a unique page and line reference for each transaction.
 

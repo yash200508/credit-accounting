@@ -36,7 +36,7 @@ export function Accounts() {
   const { s, t, go, route, admin } = useApp(),
     [term, search] = useState('');
   const list = s.customers.filter((c) =>
-    (c.name + ' ' + c.phone).toLowerCase().includes(term.trim().toLowerCase()),
+    [c.name, c.phone, c.address].filter(Boolean).join(' ').toLowerCase().includes(term.trim().toLowerCase()),
   );
   const collect = route.extra === 'collect';
   return (
@@ -57,7 +57,7 @@ export function Accounts() {
       <div className="panel stack">
         <input
           type="search"
-          placeholder={t('Search by name or phone', 'పేరు లేదా నంబర్ వెతకండి')}
+          placeholder={t('Search by name, phone or address', 'పేరు, ఫోన్ లేదా చిరునామాతో వెతకండి')}
           value={term}
           onChange={(e) => search(e.target.value)}
         />
@@ -66,7 +66,7 @@ export function Accounts() {
             <span className="avatar">{initials(c.name)}</span>
             <div>
               <b>{c.name}</b>
-              <small>{c.phone}</small>
+              <small>{[c.phone, c.address].filter(Boolean).join(' · ')}</small>
             </div>
             <div>
               {money(c.principal + c.interest)}
@@ -155,6 +155,11 @@ export function Account() {
           </>
         )}
       </PageTitle>
+      {admin && c.address && (
+        <p style={{ overflowWrap: 'anywhere' }}>
+          {t('Address', 'చిరునామా')} · {c.address}
+        </p>
+      )}
       {statement && <StatementPanel key={[s.stationId, s.userId, c.id].join('/')} customer={c} />}
       {!admin &&
         pending.map((q) => (

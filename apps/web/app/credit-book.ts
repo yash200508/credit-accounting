@@ -14,6 +14,8 @@ export function emptyCreditBook(day: string): Book {
 export function creditProfile(id: number) {
   const account = newProfile(id);
   account.profile.scope = 'full';
+  account.profile.autoId = 'true';
+  account.profile.address = '';
   account.profile.interestPaise = '0';
   return account;
 }
@@ -21,7 +23,7 @@ export function creditProfile(id: number) {
 export function practiceCreditBook(day: string) {
   const book = emptyCreditBook(day);
   book.accounts = sample(day).accounts;
-  book.accounts[0].profile.scope = 'full';
+  Object.assign(book.accounts[0].profile, { scope: 'full', autoId: 'true', address: 'Sample Road 1' });
   return book;
 }
 
@@ -30,12 +32,14 @@ export function chooseExisting(r: Row, customer?: Customer) {
     delete r.customerId;
     r.name = '';
     r.phone = '';
+    r.address = '';
     return;
   }
   Object.assign(r, {
     customerId: customer.id,
     name: customer.name,
     phone: customer.phone,
+    address: customer.address || '',
     limitPaise: decimal(customer.limit),
     rateBps: decimal(customer.rateBps),
     dueDays: String(customer.dueDays),
@@ -86,6 +90,8 @@ export function normalizeCreditBook(book: Book) {
   const cutover = book.cover.cutover;
   const today = date(cutover);
   const ids = new Set<string>();
+  const byAddress = new Map<string, boolean>();
+  const fold = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
   for (const { profile: r, history } of book.accounts) {
     if (!['full', 'opening', 'partial'].includes(r.scope)) throw Error('SCOPE');
     if (
@@ -102,6 +108,15 @@ export function normalizeCreditBook(book: Book) {
       history.some((h) => !h.paise?.trim())
     )
       throw Error('INCOMPLETE');
+    const address = r.address?.trim() ?? '';
+    if (address.length > 500 || /[\x00-\x1f]/.test(address)) throw Error('ADDRESS');
+    if (r.autoId === 'true' && !r.phone?.trim() && !address && !r.customerId) throw Error('IDENTITY');
+    if (address) {
+      const identity = JSON.stringify([fold(r.name), fold(address)]);
+      const hasPhone = !!r.phone?.trim();
+      if (byAddress.has(identity) && (!hasPhone || !byAddress.get(identity))) throw Error('DUPLICATE');
+      byAddress.set(identity, hasPhone);
+    }
     if (r.customerId) {
       if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(r.customerId)) throw Error('ACCOUNT');
       if (ids.has(r.customerId.toLowerCase())) throw Error('DUPLICATE');
@@ -129,6 +144,8 @@ export function normalizeCreditBook(book: Book) {
     return {
       ...a,
       scope: r.scope,
+      ...(r.autoId === 'true' ? { autoId: true } : {}),
+      ...(r.address?.trim() ? { address: r.address.trim() } : {}),
       ...opening,
       ...(r.customerId ? { customerId: r.customerId } : {}),
     };

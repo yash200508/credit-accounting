@@ -1358,7 +1358,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Widget statement(Json c) => card(
     c['name'],
     [
-      c['phone'],
+      if (c['phone'] != '') c['phone'],
+      if (manager && (c['address'] ?? '') != '')
+        "${t('Address', 'చిరునామా')} · ${c['address']}",
       "${t('Credit limit', 'అరువు పరిమితి')} · ${money(c['limit'])}",
       "${t('Principal', 'అసలు')} · ${money(c['principal'])}",
       "${t('Interest', 'వడ్డీ')} · ${money(c['interest'])}",
@@ -1495,13 +1497,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         initialValue: search,
         decoration: InputDecoration(
           prefixIcon: const Icon(Icons.search),
-          labelText: t('Name or phone', 'పేరు లేదా ఫోన్'),
+          labelText: t('Name, phone or address', 'పేరు, ఫోన్ లేదా చిరునామా'),
         ),
         onChanged: (v) => setState(() => search = v.trim().toLowerCase()),
       ),
     gap,
     for (final c in items('customers').where(
-      (c) => "${c['name']} ${c['phone']}".toLowerCase().contains(search),
+      (c) => "${c['name']} ${c['phone']} ${manager ? c['address'] ?? '' : ''}"
+          .toLowerCase()
+          .contains(search),
     )) ...[
       statement(c),
       for (final d in items('drivers').where((d) => d['customerId'] == c['id']))

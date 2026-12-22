@@ -91,7 +91,8 @@ def review_customer_book(conn):
         from public.stations where id=%s
     """, (STATION,)).fetchone()
     previous = (today - timedelta(days=4)).isoformat()
-    item = dict(legacyId=600, name="Partial example", phone="", mode="recorded", scope="partial",
+    item = dict(legacyId=600, autoId=True, name="Partial example", phone="", address="Page Lane",
+                mode="recorded", scope="partial",
                 principalPaise=12000, limitPaise=35000, interestPaise=130, bookRef="Page 600",
                 rateBps=1800, dueDays=30, graceDays=5, openingDay=previous,
                 openingPrincipalPaise=14000, openingInterestPaise=150,
@@ -124,6 +125,12 @@ class RecoverStation(unittest.TestCase):
             select outstanding_principal_paise, outstanding_interest_paise, available_credit_paise
             from app_private.calculate_credit_account_obligations(%s)
         """, (self.imported,)).fetchone(), (12000, 130, 23000))
+        self.assertEqual(conn.execute("""
+            select c.address, o.legacy_id from public.credit_accounts a
+            join public.customers c on c.id=a.customer_id
+            join app_private.bunk_opening_accounts o on o.account_id=a.id
+            where a.id=%s
+        """, (self.imported,)).fetchone(), ("Page Lane", 1))
         station, account_id, book = self.register
         self.assertEqual(conn.execute("""
             select outstanding_principal_paise, outstanding_interest_paise, available_credit_paise

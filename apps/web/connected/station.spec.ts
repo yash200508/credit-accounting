@@ -422,11 +422,31 @@ test('manager hands a three-account draft to the owner for a single customer-onl
   await expect(inside(owner, 'Import customer accounts')).toBeDisabled();
   await name.fill('Fixture A North');
   owner.once('dialog', (dialog) => dialog.accept());
-  await inside(owner, 'Import customer accounts').click();
+  const [posted] = await Promise.all([
+    owner.waitForResponse(
+      (r) =>
+        r.url() === api + '/rest/v1/rpc/bunk' &&
+        r.request().method() === 'POST' &&
+        r.request().postDataJSON()?.action === 'credit_book_commit',
+    ),
+    inside(owner, 'Import customer accounts').click(),
+  ]);
+  if (!posted.ok()) {
+    const cause = await posted.json().catch(() => ({}));
+    throw Error(
+      'Customer book import failed ' +
+        posted.status() +
+        ' ' +
+        cause.code +
+        ' ' +
+        String(cause.message).slice(0, 200),
+    );
+  }
   await expect(owner.getByRole('heading', { name: 'Customer accounts imported' })).toBeVisible();
   await inside(owner, 'View accounts').click();
   const account = owner.getByRole('button').filter({ hasText: 'Sample Haulage' });
   await expect(account).toContainText('₹1,520');
+  await expect(account).toContainText('Sample Road 3');
   await account.click();
   await inside(owner, 'Statement').click();
   await inside(owner, 'Paper register').click();

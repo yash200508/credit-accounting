@@ -24,6 +24,24 @@ function partial() {
 const review = (book: ReturnType<typeof full>) => preview(normalizeCreditBook(book));
 
 describe('customer-only transfers', () => {
+  test('names with addresses can be imported without a paper account number', () => {
+    const book = full();
+    const a = book.accounts[0];
+    expect(normalizeCreditBook(book).accounts[0]).toMatchObject({
+      autoId: true,
+      address: 'Sample Road 1',
+      phone: '',
+    });
+    a.profile.address = '  ';
+    expect(() => review(book)).toThrow('IDENTITY');
+    a.profile.address = 'Test Road';
+    const b = structuredClone(a);
+    Object.assign(b.profile, { legacyId: '2', address: 'test   road' });
+    book.accounts.push(b);
+    expect(() => review(book)).toThrow('DUPLICATE');
+    b.profile.address = 'Other Road';
+    expect(review(book).checks).toHaveLength(2);
+  });
   test('only customer data is sent and unpaid interest never compounds', () => {
     const book = partial();
     expect(Object.keys(normalizeCreditBook(book)).sort()).toEqual(['accounts', 'bookRef', 'cutover']);
