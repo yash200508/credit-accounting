@@ -1,0 +1,57 @@
+.paper-layout {
+  display: grid;
+  grid-template-columns: minmax(225px, 0.42fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.paper-layout .stack,
+.paper-layout .panel,
+.paper-layout label,
+.paper-layout input,
+.paper-layout select {
+  min-width: 0;
+  max-width: 100%;
+}
+.paper-layout label {
+  display: grid;
+  gap: 7px;
+}
+.paper-layout .paper-aside {
+  position: sticky;
+  top: 88px;
+  max-height: calc(100dvh - 108px);
+  overflow: auto;
+}
+.paper-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.paper-fields button {
+  justify-self: start;
+}
+.paper-edit {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.paper-layout button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.paper-layout small {
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+@media (max-width: 900px) {
+  .paper-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .paper-layout .paper-aside {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}

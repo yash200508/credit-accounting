@@ -11,6 +11,7 @@ export const tr =
     lang === 'te' ? te : en;
 export type View =
   | 'home'
+  | 'paper'
   | 'sales'
   | 'accounts'
   | 'account'

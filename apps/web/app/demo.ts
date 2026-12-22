@@ -222,10 +222,13 @@ export class Demo {
   get customerToken() {
     return this.credentials.CUSTOMER;
   }
+  private openingBalances = new Map<string, { since: string; amount: number }>();
   constructor(role: Role = 'OWNER', clock: () => number = Date.now) {
     this.role = role;
     this.clock = clock;
     this.seed(clock());
+    const since = stamp(clock());
+    this.customers.forEach((c) => this.openingBalances.set(c.id, { since, amount: c.principal }));
   }
 
   /** Derive the dashboard cards from the same transactions shown in reports. */
@@ -521,7 +524,7 @@ export class Demo {
       rows.filter((x) => Date.parse(x.at) < before).slice(0, 300);
     const customers = this.customers
       .filter((c) => this.admin || mine(c.id))
-      .map((c) => ({ ...c, available: this.available(c) }));
+      .map((c) => ({ ...c, available: this.available(c), daysLate: this.daysLate(c, now) }));
     return structuredClone({
       role: this.role,
       userId: 'demo-' + this.role,
@@ -845,9 +848,24 @@ export class Demo {
     check(product, 'PRODUCT_UNAVAILABLE');
     return product;
   }
+  private daysLate(c: Customer, now: number) {
+    // The training station carries a two-week-old sample opening balance.
+    const opening = this.openingBalances.get(c.id);
+    if (!opening || !c.principal) return 0;
+    const paid = this.entries
+      .filter((e) => e.kind === 'REPAYMENT' && e.customerId === c.id && e.at >= opening.since)
+      .reduce((n, e) => n + (e.principal || 0), 0);
+    return paid >= opening.amount
+      ? 0
+      : Math.max(
+          0,
+          14 + (Date.parse(day(now)) - Date.parse(day(Date.parse(opening.since)))) / dayMs - c.dueDays,
+        );
+  }
   private checkSpend(r: Approval, now: number) {
     const c = this.customers.find((c) => c.id === r.customerId);
     check(c, 'ACCOUNT_UNAVAILABLE');
+    check(c.blockAfterDays == null || this.daysLate(c, now) <= c.blockAfterDays, 'OVERDUE_BLOCKED');
     check(r.amount <= this.available(c, r.id), 'INSUFFICIENT_CREDIT');
     if (!r.driverId) return;
     const driver = this.drivers.find((d) => d.id === r.driverId && d.customerId === c.id);
@@ -918,6 +936,10 @@ export class Demo {
           dueDays: amount(p.dueDays, 'INVALID_TERMS', 0, 3650),
           graceDays: amount(p.graceDays, 'INVALID_TERMS', 0, 3650),
         };
+        if ('blockAfterDays' in p)
+          account.blockAfterDays =
+            p.blockAfterDays == null ? null : amount(p.blockAfterDays, 'INVALID_TERMS', 0, 3650);
+        if (typeof p.overdueReminders === 'boolean') account.overdueReminders = p.overdueReminders;
         Object.assign(account, terms);
         return { id: account.id };
       }

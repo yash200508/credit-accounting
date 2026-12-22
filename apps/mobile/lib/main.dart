@@ -166,7 +166,15 @@ class _BunkwiseState extends State<Bunkwise> {
                     throw StateError('Signed out');
                   }
                   final value = await db
-                      .rpc('bunk', params: {'action': action, 'payload': args})
+                      .rpc(
+                        action == 'link_paper_phone'
+                            ? 'bunk_link_paper_phone'
+                            : 'bunk',
+                        params: {
+                          if (action != 'link_paper_phone') 'action': action,
+                          'payload': args,
+                        },
+                      )
                       .timeout(const Duration(seconds: 20));
                   if (db.auth.currentUser?.id != next) {
                     throw const StationAccessChanged();
@@ -174,6 +182,24 @@ class _BunkwiseState extends State<Bunkwise> {
                   return value as Json;
                 },
                 userId: next,
+                statements: (args) async {
+                  if (db.auth.currentUser?.id != next) {
+                    throw const StationAccessChanged();
+                  }
+                  final archive = args['p_month'] == 'paper';
+                  final params = Map<String, dynamic>.from(args);
+                  if (archive) params.remove('p_month');
+                  final result = await db
+                      .rpc(
+                        archive ? 'bunk_paper_archive' : 'bunk_statement',
+                        params: params,
+                      )
+                      .timeout(const Duration(seconds: 30));
+                  if (db.auth.currentUser?.id != next) {
+                    throw const StationAccessChanged();
+                  }
+                  return result as Json;
+                },
                 proofs: (path, bytes) async {
                   if (db.auth.currentUser?.id != next) {
                     throw StateError('Signed out');
@@ -794,7 +820,9 @@ class _LoginState extends State<Login> {
                       ),
                       OutlinedButton(
                         onPressed: busy ? null : () => step(create: true),
-                        child: Text(t('First sign-in', 'మొదటి ప్రవేశం')),
+                        child: Text(
+                          t('Register mobile number', 'మొబైల్ నమోదు'),
+                        ),
                       ),
                     ],
                     if (widget.web != null)

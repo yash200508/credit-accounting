@@ -6,12 +6,15 @@ Uses synthetic users with random, ephemeral passwords. The stack is removed by C
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tempfile
 import tomllib
 import uuid
 from http.client import HTTPConnection
@@ -22,6 +25,7 @@ STATION = "a1000000-0000-0000-0000-000000000001"
 ROLES = {1: "OWNER", 3: "MANAGER", 4: "ATTENDANT", 5: "CUSTOMER", 6: "DRIVER"}
 CONFIG = Path("supabase/config.toml")
 TEST_PHONE = "12025550105"
+REGISTER_PHONE = "12025550188"
 LOCAL_HOOK = "pg-functions://postgres/public/ci_no_sms"
 PLACEHOLDER = {"enabled": True, "account_sid": "test-only",
                "message_service_sid": "test-only", "auth_token": "test-only"}
@@ -43,7 +47,15 @@ def with_test_phones(source):
     sms = sms.replace("enable_signup = false", "enable_signup = true", 1)
     sms = sms.replace("enable_confirmations = false", "enable_confirmations = true", 1)
     code = secrets.randbelow(900000) + 100000
-    updated = prefix + marker + sms + f'\n[auth.sms.test_otp]\n{TEST_PHONE} = "{code}"\n' + next_section + tail
+    register_code = secrets.randbelow(900000) + 100000
+    # The disposable loopback stack accepts only simulated phone signups.
+    prefix = prefix.replace("enable_signup = false", "enable_signup = true", 1)
+    email_start, email_marker, email = prefix.partition("[auth.email]\n")
+    if not email_marker:
+        raise RuntimeError("Missing email settings")
+    prefix = email_start + email_marker + email.replace("enable_signup = true", "enable_signup = false", 1)
+    updated = (prefix + marker + sms + f'\n[auth.sms.test_otp]\n{TEST_PHONE} = "{code}"\n'
+               + f'{REGISTER_PHONE} = "{register_code}"\n' + next_section + tail)
     prefix, marker, rest = updated.partition("[auth.sms.twilio]\n")
     _, next_section, tail = rest.partition("\n[")
     if not marker or not next_section:
@@ -59,11 +71,12 @@ def validate_simulation(settings):
     auth = settings["auth"]
     sms = auth["sms"]
     if (settings["project_id"] != DATABASE.removeprefix("supabase_db_")
-            or auth["enable_signup"] or not sms["enable_signup"] or not sms["enable_confirmations"]
+            or not auth["enable_signup"] or auth["email"]["enable_signup"] or auth["enable_anonymous_sign_ins"]
+            or not sms["enable_signup"] or not sms["enable_confirmations"]
             or sms.get("twilio") != PLACEHOLDER
             or any(isinstance(v, dict) and v.get("enabled") for k, v in sms.items() if k != "twilio")
             or auth["hook"]["send_sms"] != {"enabled": True, "uri": LOCAL_HOOK}
-            or set(sms.get("test_otp", {})) != {TEST_PHONE}):
+            or set(sms.get("test_otp", {})) != {TEST_PHONE, REGISTER_PHONE}):
         raise RuntimeError("Expected a local-only test code with no SMS provider")
     return sms["test_otp"][TEST_PHONE]
 
@@ -107,7 +120,77 @@ def api(path, key, token=None, payload=None, expected=(200,), verb=None, expecte
         conn.close()
 
 
-def verify_station_day(key, tokens):
+def recover_proof(key, tokens, source, target):
+    """Restore a downloaded encrypted fixture to another private path in this CI stack only."""
+    from unittest.mock import patch
+    from pyrage import x25519
+    from ops import bundle
+
+    original = api("/storage/v1/object/authenticated" + source, key, tokens["MANAGER"])
+    secret = x25519.Identity.generate()
+    with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, {
+        "BUNK_MANIFEST_KEY_HEX": secrets.token_hex(32), "BUNK_AGE_RECIPIENT": str(secret.to_public())
+    }):
+        archive = bundle.Bundle(Path(work), "storage")
+        archive.add([original], bucket="station-proof", name=source)
+        output = Path(work) / "restored"
+        bundle.verify(archive.finish(), secret, output)
+        recovered = (output / "00000000.bin").read_bytes()
+        api("/storage/v1/object" + target, key, tokens["OWNER"], recovered, expected=(200, 201))
+    for role, token in tokens.items():
+        allowed = role in {"OWNER", "MANAGER"}
+        result = api("/storage/v1/object/authenticated" + target, key, token,
+                     expected=(200,) if allowed else (400, 403, 404))
+        if allowed and result != original:
+            raise RuntimeError(f"Recovered image mismatch for {role}")
+    print("Verified encrypted proof download, restore to private Storage and all five read scopes")
+
+
+def verify_register_storage(key, admin, tokens, image):
+    bucket = "station-register"
+    if not api("/storage/v1/bucket/" + bucket, admin, admin, expected=(200, 400, 404)):
+        api("/storage/v1/bucket", admin, admin, {
+            "id": bucket, "name": bucket, "public": False, "file_size_limit": 10485760,
+            "allowed_mime_types": ["image/jpeg", "application/pdf", "image/png"],
+        }, expected=(200, 201))
+    psql(Path("supabase/storage/station-register.sql").read_text(encoding="utf-8"))
+    station = str(uuid.uuid4())
+    psql(f"""
+        insert into public.stations(id,organization_id,station_code,display_name,time_zone_name,created_by,updated_by)
+        select '{station}',organization_id,'SCAN-TEST','Scan fixture',time_zone_name,created_by,updated_by
+        from public.stations where id='{STATION}';
+    """)
+    path = f"/{bucket}/{station}/{hashlib.sha256(image).hexdigest()}.jpg"
+    upload, read = "/storage/v1/object" + path, "/storage/v1/object/authenticated" + path
+    denied = (400, 401, 403, 404)
+    owner = tokens["OWNER"]
+    api(upload, key, owner, image, expected=denied)
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).date()
+    payload = {"stationId": station, "book": {
+        "bookRef": "Scan fixture", "cutover": today.isoformat(), "cashPaise": 10000,
+        "bankPaise": 0, "accounts": [], "pumps": [], "suppliers": [], "archive": []
+    }}
+    review = api("/rest/v1/rpc/bunk", key, owner, {"action": "paper_review", "payload": payload})
+    payload.update(review=review["review"], confirm="Scan fixture", key=str(uuid.uuid4()))
+    api("/rest/v1/rpc/bunk", key, owner, {"action": "paper_commit", "payload": payload})
+    api(upload.rsplit("/", 1)[0] + "/bad-name.jpg", key, owner, image, expected=denied)
+    for role, token in tokens.items():
+        if role != "OWNER":
+            api(upload, key, token, image, expected=denied)
+    api(upload, key, owner, image, expected=(200, 201))
+    api(upload, key, owner, image, expected=(400, 409))
+    if api(read, key, owner) != image:
+        raise RuntimeError("Register scan bytes changed")
+    for role, token in tokens.items():
+        if role != "OWNER":
+            api(read, key, token, expected=denied)
+    # Hide the disposable second station before the subsequent browser checks.
+    psql(f"update public.stations set is_active=false where id='{station}';")
+    api(read, key, owner, expected=denied)
+    print("Verified owner-only handover scan upload, duplicate rejection and access after suspension")
+
+
+def verify_station_day(key, tokens, proof):
     """Only the five unprivileged, disposable Auth sessions may run these commands."""
     def rpc(role, action, *, error=None, **fields):
         payload = {"stationId": STATION, "key": str(uuid.uuid4()), **fields}
@@ -142,8 +225,9 @@ def verify_station_day(key, tokens):
         return next(p["stock"] for p in state["products"] if p["id"] == product)
 
     supplier = "Sample depot"
-    rpc("MANAGER", "entry", kind="PURCHASE", label=supplier, amount=900000,
-        productId=product, volume=100000)
+    purchase = rpc("MANAGER", "entry", kind="PURCHASE", label=supplier, amount=900000,
+                   productId=product, volume=100000)
+    recover_proof(key, tokens, proof, f"/station-proof/{STATION}/{purchase['id']}.jpg")
     state = rpc("OWNER", "state")
     check(stock(state) == 3500000 and state["suppliers"] == [{"name": supplier, "due": 900000}],
           "100 L delivery or supplier balance mismatch")
@@ -317,7 +401,8 @@ def main():
         if allowed and result != image:
             raise RuntimeError(f"Image download mismatch for {role}")
     print("Verified private expense upload, duplicate protection and all five read scopes")
-    verify_station_day(key, tokens)
+    verify_station_day(key, tokens, file)
+    verify_register_storage(key, admin, tokens, image)
 
 
 if __name__ == "__main__":

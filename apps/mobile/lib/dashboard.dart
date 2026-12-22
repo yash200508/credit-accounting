@@ -7,6 +7,7 @@ import 'bunk.dart';
 import 'forms.dart';
 import 'push.dart';
 import 'proof.dart';
+import 'statement.dart';
 
 part 'actions.dart';
 part 'advance.dart';
@@ -370,6 +371,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'BUNK_INVALID_MINUTES' => t(
           'Use 15–1,440 minutes.',
           '15–1,440 నిమిషాలు ఎంచుకోండి.',
+        ),
+        'BUNK_OVERDUE_BLOCKED' => t(
+          'Credit is paused for overdue principal. Take a payment or use a paid sale.',
+          'గడువు దాటిన అసలు బకాయితో అరువు ఆగింది. బకాయి చెల్లింపు లేదా నగదు అమ్మకం నమోదు చేయండి.',
         ),
         'BUNK_INSUFFICIENT_CREDIT' => t(
           'This exceeds available credit.',
@@ -1364,6 +1369,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           "Due in ${c['dueDays']} days · ${c['graceDays']} grace days",
           "గడువు ${c['dueDays']} రోజులు · మినహాయింపు ${c['graceDays']} రోజులు",
         ),
+      if (c['blockAfterDays'] != null &&
+          (c['daysLate'] ?? 0) > c['blockAfterDays'])
+        t(
+          'Credit paused for overdue principal',
+          'గడువు దాటిన అసలు బకాయితో అరువు ఆగింది',
+        ),
+      if (c['daysLate'] != null)
+        t(
+          "Overdue days · ${c['daysLate']}",
+          "గడువు దాటిన రోజులు · ${c['daysLate']}",
+        ),
+      if (c['blockAfterDays'] != null)
+        t(
+          "Pause after ${c['blockAfterDays']} overdue days",
+          "గడువు దాటి ${c['blockAfterDays']} రోజుల తర్వాత అరువు ఆపాలి",
+        ),
       if (c['rateBps'] is num)
         t(
           "Annual interest ${decimal((c['rateBps'] as num).round())}%",
@@ -1371,6 +1392,40 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
     ].whereType<String>().join('\n'),
     actions: [
+      if (manager &&
+          c['loginLinked'] == false &&
+          !widget.api.demo &&
+          (role == 'OWNER' || c['phone'] != ''))
+        action(
+          t('Link verified customer', 'ధృవీకరించిన ఖాతాదారుని జత చేయండి'),
+          () async {
+            final station = data['stationId'];
+            final phone = c['phone'] != ''
+                ? c['phone']
+                : (await ask(t('Verified customer phone', 'ధృవీకరించిన ఫోన్'), [
+                    phoneField(),
+                  ]))?['phone'];
+            if (!mounted || phone == null || station != data['stationId']) {
+              return;
+            }
+            if (await confirm(
+                  t(
+                    'Link verified customer?',
+                    'ధృవీకరించిన ఖాతాదారుని జత చేయాలా?',
+                  ),
+                  "${c['name']}\n$phone",
+                ) &&
+                mounted &&
+                manager &&
+                station == data['stationId']) {
+              await run(c['phone'] == '' ? 'link_paper_phone' : 'link', {
+                'role': 'CUSTOMER',
+                'phone': phone,
+                'customerId': c['id'],
+              });
+            }
+          },
+        ),
       if (role == 'OWNER') ...[
         action(t('Edit terms', 'నిబంధనలు'), () => terms(c)),
         action(
@@ -1386,6 +1441,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         t('History', 'చరిత్ర'),
         () => showSheet(c['name'], history(account: c['id'])),
       ),
+      if (manager || role == 'CUSTOMER')
+        action(
+          t('Statement', 'స్టేట్‌మెంట్'),
+          () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => AccountStatement(
+                api: widget.api,
+                state: data,
+                account: c,
+                te: te,
+              ),
+            ),
+          ),
+        ),
       if (manager) action(t('Collect', 'వసూలు'), () => collectPayment(c)),
       action(t('Add driver', 'డ్రైవర్ చేర్చు'), () => addPerson(c['id'])),
     ],

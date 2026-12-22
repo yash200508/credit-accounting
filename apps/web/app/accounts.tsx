@@ -22,7 +22,6 @@ import {
   Pump,
   Pairs,
   label,
-  download,
   formatDate,
   dateKey,
   ref,
@@ -30,6 +29,7 @@ import {
   Help,
 } from './kit';
 import { Requests } from './sale';
+import { StatementPanel } from './statement';
 
 export function Accounts() {
   const { s, t, go, route } = useApp(),
@@ -109,6 +109,7 @@ export function Account() {
   const { s, t, go, route, owner, admin, lang, busy, run } = useApp();
   const c = admin ? s.customers.find((v) => v.id === route.id) : s.customers[0];
   const [filter, tab] = useState(0);
+  const [statement, showStatement] = useState(false);
   if (!c) return <Empty />;
   const due = c.principal + c.interest;
   const bills = s.bills.filter((b) => b.customerId === c.id),
@@ -119,34 +120,11 @@ export function Account() {
   const rows = [...bills, ...s.entries.filter((v) => v.kind === 'REPAYMENT' && v.customerId === c.id)]
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .filter((v) => !filter || ('kind' in v ? filter === 2 : filter === 1));
-  const statement = () =>
-    download('account-' + c.id, [
-      ['Station', 'Account', 'Account ID', 'Outstanding INR', 'Available INR'],
-      [s.station, c.name, c.id, decimal(due), decimal(c.available)],
-      [],
-      ['ID', 'Date', 'Vehicle', 'Method', 'Charge INR', 'Payment INR', 'Reversed'],
-      ...rows.map((v) => [
-        v.id,
-        v.at,
-        'vehicle' in v ? v.vehicle : '',
-        v.method,
-        'kind' in v ? '' : decimal(v.amount),
-        'kind' in v ? decimal(v.amount) : '',
-        v.reversed,
-      ]),
-      ...(adjustments.length
-        ? [
-            [],
-            ['ID', 'Date', 'Principal adjustment INR', 'Reason'],
-            ...adjustments.map((v) => [v.id, v.at, decimal(v.delta), v.reason]),
-          ]
-        : []),
-    ]);
   const pending = s.requests.filter((q) => q.status === 'PENDING');
   return (
     <>
       <PageTitle title={c.name}>
-        <button onClick={statement}>
+        <button aria-expanded={statement} onClick={() => showStatement(!statement)}>
           <Download />
           {t('Statement', 'స్టేట్‌మెంట్')}
         </button>
@@ -170,6 +148,7 @@ export function Account() {
           </>
         )}
       </PageTitle>
+      {statement && <StatementPanel key={[s.stationId, s.userId, c.id].join('/')} customer={c} />}
       {!admin &&
         pending.map((q) => (
           <button key={q.id} className="record alertRecord" onClick={() => go('request', q.id)}>
@@ -261,8 +240,8 @@ export function Account() {
             <More kind="entries" />
             <small>
               {t(
-                'Statement exports the displayed fuel bills and payments. Interest is included in the total due.',
-                'చూపిన బిల్లులు, చెల్లింపులు మాత్రమే ఎగుమతి అవుతాయి. మొత్తం బకాయిలో వడ్డీ ఉంటుంది.',
+                'Open Statement for a monthly summary or the full ledger, including interest and corrections.',
+                'నెలవారీ వివరాలు లేదా వడ్డీ, సవరణలతో పూర్తి ఖాతా కోసం స్టేట్‌మెంట్ తెరవండి.',
               )}
             </small>
           </section>
@@ -272,11 +251,69 @@ export function Account() {
               <Pairs
                 rows={[
                   [t('Due after (days)', 'గడువు రోజులు'), c.dueDays],
+                  [t('Overdue days', 'గడువు దాటిన రోజులు'), c.daysLate ?? 0],
+                  [
+                    t('Pause credit', 'అరువు నిలిపివేత'),
+                    c.blockAfterDays == null
+                      ? t('Off', 'ఆఫ్')
+                      : c.blockAfterDays === 0
+                        ? t('First overdue day', 'గడువు దాటిన మొదటి రోజు')
+                        : t(
+                            `After ${c.blockAfterDays} overdue days`,
+                            `గడువు దాటి ${c.blockAfterDays} రోజుల తర్వాత`,
+                          ),
+                  ],
+                  [
+                    t('Overdue reminders', 'బకాయి గుర్తుచూపులు'),
+                    c.overdueReminders === false ? t('Off', 'ఆఫ్') : t('With consent', 'అనుమతితో'),
+                  ],
                   [t('Grace days', 'మినహాయింపు రోజులు'), c.graceDays],
                   [t('Annual interest', 'వార్షిక వడ్డీ'), decimal(c.rateBps) + '%'],
                   [t('Reserved for fuel', 'ఇంధనానికి రిజర్వు'), money(c.limit - c.available - c.principal)],
                 ]}
               />
+              {c.blockAfterDays != null && (c.daysLate ?? 0) > c.blockAfterDays && (
+                <p className="danger" role="status">
+                  {t(
+                    'Credit paused until the overdue principal is cleared.',
+                    'గడువు దాటిన అసలు బకాయి చెల్లించే వరకు అరువు ఆగింది.',
+                  )}
+                </p>
+              )}
+              {admin && c.loginLinked === false && (owner || c.phone) && (
+                <>
+                  <small>
+                    {t(
+                      'Ask the customer to register and verify this mobile number before linking.',
+                      'జత చేసే ముందు కస్టమర్ ఈ నంబర్ నమోదు చేసి ధృవీకరించాలి.',
+                    )}
+                  </small>
+                  <button
+                    disabled={busy}
+                    onClick={async () => {
+                      const phone =
+                        c.phone ||
+                        stationPhone(
+                          prompt(t('Verified customer phone number', 'ధృవీకరించిన ఖాతాదారు ఫోన్ నంబర్')) || '',
+                        );
+                      if (!phone) return;
+                      if (
+                        confirm(
+                          [t('Link verified customer?', 'ధృవీకరించిన ఖాతాదారుని జత చేయాలా?'), c.name, phone].join('\n'),
+                        )
+                      ) {
+                        await run(c.phone ? 'link' : 'link_paper_phone', {
+                          role: 'CUSTOMER',
+                          phone,
+                          customerId: c.id,
+                        });
+                      }
+                    }}
+                  >
+                    {t('Link verified customer', 'ధృవీకరించిన ఖాతాదారుని జత చేయండి')}
+                  </button>
+                </>
+              )}
               {owner && (
                 <button onClick={() => go('form', 'adjust_principal', c.id)}>
                   {t('Adjust outstanding principal', 'బకాయి అసలు సరిచేయండి')}
@@ -684,12 +721,15 @@ export function BookForm() {
     }
     if (entry) payload.kind = action;
     if (action === 'terms' && c) {
+      payload.blockAfterDays ??= null;
+      payload.overdueReminders = payload.overdueReminders === 'yes';
       if (
         Number(payload.limit) < c.limit - c.available ||
         Number(payload.limit) > 100_000_000_000 ||
         Number(payload.rateBps) > 10000 ||
         Number(payload.dueDays) > 3650 ||
-        Number(payload.graceDays) > 3650
+        Number(payload.graceDays) > 3650 ||
+        Number(payload.blockAfterDays) > 3650
       ) {
         toast(
           t(
@@ -806,6 +846,26 @@ export function BookForm() {
             {input('rateBps', t('Annual interest (%)', 'వార్షిక వడ్డీ (%)'), 2, c?.rateBps)}
             {input('dueDays', t('Due after (days)', 'గడువు రోజులు'), 0, c?.dueDays)}
             {input('graceDays', t('Grace days', 'మినహాయింపు రోజులు'), 0, c?.graceDays)}
+            {input(
+              'blockAfterDays',
+              t('Pause credit after overdue days', 'గడువు దాటిన ఎన్ని రోజులకు అరువు ఆపాలి'),
+              0,
+              c?.blockAfterDays ?? undefined,
+              true,
+            )}
+            <small>
+              {t(
+                'Leave blank to keep credit open. Enter 0 to pause it on the first overdue day. Repayments stay open.',
+                'ఆపకూడదంటే ఖాళీగా వదిలేయండి. గడువు దాటిన మొదటి రోజే ఆపాలంటే 0 ఇవ్వండి. చెల్లింపులు ఎప్పుడైనా చేయవచ్చు.',
+              )}
+            </small>
+            <label>
+              {t('Overdue reminders', 'బకాయి గుర్తుచూపులు')}
+              <select name="overdueReminders" defaultValue={c?.overdueReminders === false ? 'no' : 'yes'}>
+                <option value="yes">{t('Weekly with customer consent', 'ఖాతాదారు అనుమతితో వారానికోసారి')}</option>
+                <option value="no">{t('Off', 'ఆఫ్')}</option>
+              </select>
+            </label>
             <Help>
               {t('Interest and grace changes apply from tomorrow.', 'వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి అమలవుతాయి.')}
             </Help>

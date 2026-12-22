@@ -191,7 +191,7 @@ void main() {
       (t) async {
         final site = StationFixture('DRIVER')..assigned = false;
         await open(t, site, login: false);
-        await tap(t, create ? 'First sign-in' : 'Forgot password?');
+        await tap(t, create ? 'Register mobile number' : 'Forgot password?');
         await t.enterText(find.byType(TextField).first, '90000 00001');
         await tap(t, 'Send code');
         expect(site.auth['otp']?['create_user'], create);
@@ -362,7 +362,7 @@ void main() {
   ) async {
     final site = StationFixture('MANAGER');
     await open(t, site, login: false);
-    await tap(t, 'First sign-in');
+    await tap(t, 'Register mobile number');
     await t.enterText(find.byType(TextField).first, '90000 00001');
     await tap(t, 'Send code');
     await t.enterText(find.byType(TextField).last, '123456');

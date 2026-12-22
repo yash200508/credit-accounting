@@ -33,6 +33,11 @@ export type Customer = {
   dueDays: number;
   graceDays: number;
   rateBps: number;
+  loginLinked?: boolean;
+  paperHistory?: boolean;
+  daysLate?: number;
+  blockAfterDays?: number | null;
+  overdueReminders?: boolean;
 };
 export type Driver = {
   id: string;
@@ -145,6 +150,7 @@ export type Shift = Dated & {
 export type State = {
   adjustments?: { id: string; customerId: string; at: string; delta: number; reason: string }[];
   accessMembers?: AccessMember[];
+  bookOpening?: {day: string; cash: number; bank:number; stockCost:number; due:number; principal:number; interest:number; accounts:number; count:number; bookRef:string};
   team?: { id: string; name: string; role: 'OWNER' | 'MANAGER' | 'ATTENDANT' }[];
   timeZone?: string;
   daily?: {

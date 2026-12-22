@@ -26,6 +26,7 @@ import type { Demo } from './demo';
 import { Login, message } from './auth';
 import { Overview } from './overview';
 import { Preapprove } from './advances';
+import { PaperRegister } from './paper-register';
 import { Sale, Requests, RequestDetail, Receipt, Sales, MyQR } from './sale';
 import { Accounts, Account, BookForm, Payments } from './accounts';
 import { Stock, Shifts, Reports, Team, Settings, Expenses } from './ops';
@@ -34,6 +35,7 @@ const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === '1';
 const initial: Route = { view: 'home' };
 const pages = {
   home: Overview,
+  paper: PaperRegister,
   advance: Preapprove,
   sales: Sales,
   accounts: Accounts,
@@ -185,7 +187,10 @@ export default function Station() {
   const call = useCallback(async (action: string, payload: Payload) => {
     if (demo.current) return await demo.current.call(action, payload);
     if (!navigator.onLine || !client.current) throw Error('offline');
-    const { data, error } = await client.current.rpc('bunk', { action, payload });
+    const { data, error } =
+      action === 'link_paper_phone'
+        ? await client.current.rpc('bunk_link_paper_phone', { payload })
+        : await client.current.rpc('bunk', { action, payload });
     if (error) throw error;
     return data;
   }, []);
@@ -334,7 +339,7 @@ export default function Station() {
       st = s.stationId;
     const payload: Payload = { ...p, stationId: st },
       fingerprint = JSON.stringify([who, a, payload]);
-    const read = a === 'lookup' || a === 'find_advance';
+    const read = ['lookup', 'find_advance', 'paper_review', 'paper_archive'].includes(a);
     if (!read) {
       if (a === 'issue_qr' || !keys.current.has(fingerprint))
         keys.current.set(fingerprint, crypto.randomUUID());
@@ -354,7 +359,11 @@ export default function Station() {
       const reason = String((e as Error)?.message);
       const amount = a === 'repay' ? Number(p.principal) + Number(p.interest) : Number(p.amount);
       failure(e, amount);
-      if (/REQUEST_EXPIRED|REQUEST_UNAVAILABLE|ADVANCE_UNAVAILABLE|BALANCE_CHANGED|OVERPAYMENT|EXCEEDS_DUE|NOTHING_DUE/.test(reason))
+      if (
+        /REQUEST_EXPIRED|REQUEST_UNAVAILABLE|ADVANCE_UNAVAILABLE|BALANCE_CHANGED|OVERPAYMENT|EXCEEDS_DUE|NOTHING_DUE/.test(
+          reason,
+        )
+      )
         await refresh(true);
       return null;
     } finally {
@@ -632,6 +641,7 @@ export default function Station() {
                 ))}
               </select>
             )}
+            {owner && <button onClick={() => go('paper')}>{t('Paper books', 'పాత ఖాతా పుస్తకాలు')}</button>}
             <button onClick={() => go('settings')}>
               <UserRound />
               {t('Settings & alerts', 'సెట్టింగ్‌లు, హెచ్చరికలు')}
@@ -669,7 +679,9 @@ export default function Station() {
         </>
       )}
       <main
-        className={['sale', 'scan', 'request', 'fill', 'receipt', 'advance'].includes(route.view) ? 'focused' : ''}
+        className={
+          ['sale', 'scan', 'request', 'fill', 'receipt', 'advance'].includes(route.view) ? 'focused' : ''
+        }
         key={s.userId + s.stationId + JSON.stringify(route)}
       >
         {offline && (

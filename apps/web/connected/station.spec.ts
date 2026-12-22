@@ -319,6 +319,42 @@ test('customer preapproves a driver and staff use the saved code once without a 
   await signOut(customer);
 });
 
+test('new customer verifies an unused number and waits for a matching station account', async ({
+  browser,
+}) => {
+  const number = process.env.BUNK_REGISTER_PHONE,
+    otp = process.env.BUNK_REGISTER_OTP;
+  if (number !== '+12025550188' || !otp || !process.env.BUNK_FIXTURE_REPLACEMENT)
+    throw Error('Missing local fixture');
+  const customer = await openLogin(browser, true);
+  await button(customer, 'Register mobile number').click();
+  await customer.getByLabel('Phone number').fill(number);
+  await button(customer, 'Send verification code').click();
+  await customer.getByLabel('Verification code').fill(otp);
+  await button(customer, 'Continue').click();
+  await customer.getByLabel('Password', { exact: true }).fill(process.env.BUNK_FIXTURE_REPLACEMENT);
+  await button(customer, 'Continue').click();
+  await denied(customer);
+  const owner = await openLogin(browser);
+  await signIn(owner, 'Owner');
+  await button(owner, 'Accounts').click();
+  await inside(owner, 'Add customer').click();
+  await owner.getByLabel('Full name').fill('Fixture Register Transport');
+  await owner.getByLabel('Phone number').fill(number);
+  await owner.getByLabel('Credit limit (₹)').fill('30000');
+  await inside(owner, 'Save').click();
+  await expect(inside(owner, 'Link verified customer')).toBeVisible();
+  await button(customer, 'Check access').click();
+  await denied(customer);
+  owner.once('dialog', (d) => d.accept());
+  await inside(owner, 'Link verified customer').click();
+  await expect(inside(owner, 'Link verified customer')).toHaveCount(0);
+  await button(customer, 'Check access').click();
+  await checkRole(customer, 'Customer');
+  await signOut(customer);
+  await signOut(owner);
+});
+
 test('simulated recovery sets a new password and keeps the customer role', async ({ browser }) => {
   const customer = await openLogin(browser, true);
   const {

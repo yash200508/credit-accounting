@@ -274,6 +274,11 @@ class DemoStation {
   }
 
   void _checkSpend(Object? driverId, int amount, {Json? existing}) {
+    final current = accounts.first;
+    if (current['blockAfterDays'] != null &&
+        (current['daysLate'] ?? 0) > current['blockAfterDays']) {
+      throw StateError('BUNK_OVERDUE_BLOCKED');
+    }
     if (amount <= 0 ||
         amount > accounts.first['available'] + (existing?['amount'] ?? 0)) {
       throw StateError('BUNK_INSUFFICIENT_CREDIT');
@@ -405,6 +410,9 @@ class DemoStation {
         .where((r) => ['DISPENSING', 'APPROVED'].contains(r['status']))
         .fold<int>(0, (a, b) => a + (b['amount'] as int));
     for (final c in accounts) {
+      c['daysLate'] = (c['principal'] > 0 && (c['id'] == 'k' || c['id'] == 'v'))
+          ? (14 - (c['dueDays'] as int)).clamp(0, 14)
+          : 0;
       c['available'] =
           c['limit'] - c['principal'] - (c == account ? reserved : 0);
     }
@@ -809,6 +817,16 @@ class DemoStation {
               v['graceDays'] < 0 ||
               v['graceDays'] > 3650) {
             throw StateError('BUNK_INVALID_TERMS');
+          }
+          if (v.containsKey('blockAfterDays')) {
+            if ((v['blockAfterDays'] ?? 0) < 0 ||
+                (v['blockAfterDays'] ?? 0) > 3650) {
+              throw StateError('BUNK_INVALID_TERMS');
+            }
+            c['blockAfterDays'] = v['blockAfterDays'];
+          }
+          if (v['overdueReminders'] is bool) {
+            c['overdueReminders'] = v['overdueReminders'];
           }
           for (final key in ['limit', 'dueDays', 'graceDays', 'rateBps']) {
             c[key] = v[key];

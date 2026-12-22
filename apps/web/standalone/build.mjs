@@ -27,7 +27,7 @@ const fonts = read(noto + 'index.css').replace(
   /url\(\.\/files\/([\w.-]+)\)/g,
   (_, file) => 'url(' + data('font/woff2', noto + 'files/' + file) + ')',
 );
-const css = (read('app/styles.css') + read('app/compact.css')).replace(
+const css = (read('app/styles.css') + read('app/compact.css') + read('app/register.css')).replace(
   /url\(['"]?\/([\w.-]+)['"]?\)/g,
   (_, file) => 'url(' + data(file.endsWith('.svg') ? 'image/svg+xml' : 'font/woff2', 'public/' + file) + ')',
 );

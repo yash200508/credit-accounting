@@ -322,8 +322,8 @@ export function Login({
               <p>
                 {first
                   ? t(
-                      'After verification, the station must link your number to a role.',
-                      'ధృవీకరణ తర్వాత స్టేషన్ మీ నంబరుకు పాత్ర కేటాయించాలి.',
+                      'Register your mobile number with a verification code. Set a password, then ask the station to link your verified number.',
+                      'కోడ్‌తో మొబైల్ నంబర్ ధృవీకరించి పాస్‌వర్డ్ పెట్టండి. మీ నంబర్‌ను జత చేయమని స్టేషన్‌ను అడగండి.',
                     )
                   : t(
                       'Enter the mobile number already linked to your account.',
@@ -350,7 +350,7 @@ export function Login({
                     set('verify');
                   }}
                 >
-                  {t('First login', 'మొదటి లాగిన్')}
+                  {t('Register mobile number', 'మొబైల్ నమోదు')}
                 </button>
                 <button
                   type="button"
@@ -397,6 +397,33 @@ export function Login({
 }
 export function message(err: unknown, t: T, payment?: number) {
   const reason = String((err as { message?: string })?.message);
+  if (/BUNK_PAPER_EXISTING/.test(reason))
+    return t(
+      'This station already has records. Only a new, empty station can accept opening books.',
+      'ఇక్కడ ఇప్పటికే రికార్డులు ఉన్నాయి. ఖాళీ స్టేషన్‌లో మాత్రమే పాత పుస్తకాలు నమోదు చేయవచ్చు.',
+    );
+  if (/BUNK_PAPER_OVERPAYMENT/.test(reason))
+    return t(
+      'A past payment exceeds the balance on that date. Check its date and principal or interest split.',
+      'ఆ తేదీ బకాయి కంటే చెల్లింపు ఎక్కువ. తేదీ, అసలు, వడ్డీ తనిఖీ చేయండి.',
+    );
+  if (/BUNK_PAPER_DAY/.test(reason))
+    return t(
+      'Check book dates. Enter them in order and before the first business day.',
+      'పాత తేదీలను క్రమంలో, కొత్త మొదటి రోజు కంటే ముందు ఇవ్వండి.',
+    );
+  if (/BUNK_PAPER_METER/.test(reason))
+    return t('Use the handover meter reading for the first shift.', 'మొదటి షిఫ్ట్‌కు పాత మీటర్ రీడింగ్ ఇవ్వండి.');
+  if (/BUNK_PAPER|BUNK_OPENING/.test(reason))
+    return t(
+      'Check the source, amounts, customer numbers and closing totals. Review the books again.',
+      'పుస్తకం, మొత్తాలు, ఖాతా నంబర్లు, ముగింపు బకాయిలు తనిఖీ చేయండి.',
+    );
+  if (/BUNK_OVERDUE_BLOCKED/.test(reason))
+    return t(
+      'Credit is paused for an overdue balance. Record the overdue payment or use a paid sale.',
+      'గడువు దాటిన బకాయితో అరువు ఆగింది. బకాయి చెల్లింపును నమోదు చేయండి లేదా నగదు అమ్మకం చేయండి.',
+    );
   if (/BUNK_ADVANCE_UNAVAILABLE/.test(reason))
     return t(
       'No usable approval found. Check the code or QR and confirm the approval is still active.',

@@ -262,18 +262,46 @@ class BunkApi {
     this.userId,
     this.demo = false,
     this.notifications,
+    this.statements,
     this.proofs,
   });
   final String? userId;
   final ProofStore? proofs;
   final bool demo;
   final Endpoint? notifications;
+  final Future<Json> Function(Json)? statements;
   final Endpoint _endpoint;
   String? _station;
   int _scope = 0;
   void releaseStation() {
     _scope++;
     _station = null;
+  }
+
+  Future<Json> statementPage(
+    String station,
+    String account,
+    String month,
+    int offset,
+  ) async {
+    final generation = _scope;
+    if (statements == null || _station != station || userId == null) {
+      throw const StationAccessChanged();
+    }
+    final result = await statements!({
+      'p_station': station,
+      'p_account': account,
+      'p_month': month,
+      'p_offset': offset,
+    });
+    if (generation != _scope ||
+        _station != station ||
+        result['userId'] != userId ||
+        result['stationId'] != station ||
+        result['accountId'] != account) {
+      throw const StationAccessChanged();
+    }
+    return result;
   }
 
   /// This read has no command key, grants no permissions and carries no ledger data.

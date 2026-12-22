@@ -13,11 +13,13 @@ declare
   credential text;
   rid uuid;
   sale jsonb;
+  repayment integer := 900000;
 begin
   if inet_server_addr() is distinct from '127.0.0.1'::inet or
      to_regclass('pg_temp.bunkwise_synthetic_rehearsal') is null then
     raise exception 'Use rehearse.py with a new local fixture database';
   end if;
+  if exists(select from pg_temp.bunkwise_synthetic_rehearsal where marker) then repayment:=850000; end if;
   update auth.users set phone='15550101101',phone_confirmed_at=now()
     where id='10000000-0000-0000-0000-000000000005';
   set local role authenticated;
@@ -59,7 +61,7 @@ begin
   perform set_config('request.jwt.claim.sub',manager,true);
   perform public.bunk('verify_shift',st||jsonb_build_object('key',gen_random_uuid(),'id',shift_id));
   perform public.bunk('repay',st||jsonb_build_object('key',gen_random_uuid(),
-    'customerId','a3000000-0000-0000-0000-000000000001','principal',900000,
+    'customerId','a3000000-0000-0000-0000-000000000001','principal',repayment,
     'method','UPI','reference','TEST-REPAYMENT'));
   perform public.bunk('entry',st||jsonb_build_object('key',gen_random_uuid(),'kind','PURCHASE',
     'label','Depot','amount',8460000,'volume',940000,'productId',product));

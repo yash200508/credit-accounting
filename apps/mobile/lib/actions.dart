@@ -257,6 +257,22 @@ extension _StationActions on _DashboardState {
         digits: 0,
         initial: "${c['graceDays']}",
       ),
+      Field(
+        'blockAfterDays',
+        t('Pause after overdue days', 'గడువు దాటిన ఎన్ని రోజులకు అరువు ఆపాలి'),
+        initial: c['blockAfterDays']?.toString() ?? '',
+        required: false,
+        digits: 0,
+      ),
+      Field(
+        'overdueReminders',
+        t('Overdue reminders', 'బకాయి గుర్తుచూపులు'),
+        initial: c['overdueReminders'] == false ? 'no' : 'yes',
+        options: {
+          'yes': t('Weekly with consent', 'అనుమతితో వారానికోసారి'),
+          'no': t('Off', 'ఆఫ్'),
+        },
+      ),
     ],
     extra: {'customerId': c['id']},
     check: (v) {
@@ -268,6 +284,7 @@ extension _StationActions on _DashboardState {
         );
       }
       if (v['rateBps'] > 10000 ||
+          (v['blockAfterDays'] ?? 0) > 3650 ||
           v['dueDays'] > 3650 ||
           v['graceDays'] > 3650) {
         return t(
@@ -275,11 +292,12 @@ extension _StationActions on _DashboardState {
           'గరిష్ఠ వడ్డీ 100%, గడువు 3,650 రోజులు.',
         );
       }
+      v['overdueReminders'] = v['overdueReminders'] == 'yes';
       return null;
     },
     note: t(
-      'Interest and grace changes take effect tomorrow.',
-      'వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి అమలు అవుతాయి.',
+      'Leave pause days blank to keep credit open. Enter 0 to pause on the first overdue day. Interest and grace changes apply tomorrow.',
+      'ఆపకూడదంటే ఖాళీగా వదిలేయండి. గడువు దాటిన మొదటి రోజే ఆపాలంటే 0 ఇవ్వండి. వడ్డీ, మినహాయింపు మార్పులు రేపటి నుంచి.',
     ),
   );
   void toggle(Json d) async {

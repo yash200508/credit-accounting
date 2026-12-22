@@ -14,6 +14,7 @@ import backup
 import bundle
 import capacity
 import pages
+import recovery
 
 
 def notify(event):
@@ -73,15 +74,13 @@ def latest(root, kind, now):
 
 
 def monthly(root, now):
-    folder, secret = latest(root, "database", now)
-    with backup.local() as conn:
-        print("Restored tables", backup.drill(conn, folder, secret))
-    for kind in ("storage", "delta"):
-        folder, secret = latest(root, kind, now)
-        manifest = bundle.verify(folder, secret)
-        if kind == "delta":
-            pages.verify_dependency(root, manifest, secret)
-        print("Verified", kind)
+    database, secret = latest(root, "database", now)
+    storage, _ = latest(root, "storage", now)
+    print("Recovered and reconciled", recovery.recover(database, storage, secret, os.environ["BUNK_APPROVED_REF"]))
+    delta, _ = latest(root, "delta", now)
+    manifest = bundle.verify(delta, secret)
+    pages.verify_dependency(root, manifest, secret)
+    print("Verified delta")
 
 
 def main():
