@@ -61,6 +61,10 @@ function BookForm() {
   function error(e: unknown) {
     const key = e instanceof Error ? e.message : '';
     const issues: Record<string, string> = {
+      REPEATED_LINE: t(
+        'Two entries share a date, type and reference. Check the original page and line number.',
+        'రెండు నమోదుల తేదీ, రకం, వివరాలు ఒకేలా ఉన్నాయి. పుస్తకంలో పేజీ, వరుస సంఖ్య చూడండి.',
+      ),
       DUPLICATE: t(
         'Repeated account, phone, supplier or nozzle. Merge duplicate pages first.',
         'ఖాతా, ఫోన్, సరఫరాదారు లేదా నాజిల్ మళ్లీ వచ్చింది. తనిఖీ చేయండి.',

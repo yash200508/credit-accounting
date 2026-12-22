@@ -32,6 +32,16 @@ test('historical rate changes, fractional paise, missing mobile, invalid dates a
   a.history[1].paise = '10000.01';
   expect(() => preview(normalize(book))).toThrow('OVERPAYMENT');
 });
+test('repeated page lines are rejected, while a split receipt shares its reference', () => {
+  const book = sample('2026-06-30');
+  const history = book.accounts[0].history;
+  history.push({ ...history[1], ref: '  ' + history[1].ref, paise: '1' });
+  expect(() => normalize(book)).toThrow('REPEATED_LINE');
+  history[2].kind = 'INTEREST_PAYMENT';
+  expect(normalize(book).accounts[0].history).toHaveLength(3);
+  book.archive.push({ ...book.archive[0] });
+  expect(() => normalize(book)).toThrow('REPEATED_LINE');
+});
 test('credit policy blocks new fuel only, blank restores access', async () => {
   const d = new Demo('OWNER');
   const terms = {

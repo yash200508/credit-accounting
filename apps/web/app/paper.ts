@@ -166,6 +166,12 @@ function movement(r: Row, cutoff: number, archive = false) {
     throw Error('ENTRY');
   return { kind, day, paise, ref: required(r, 'ref', archive ? 200 : 120) };
 }
+function movements(entries: Row[], cutoff: number, archive = false) {
+  const result = entries.map((r) => movement(r, cutoff, archive));
+  const keys = result.map(({ day, kind, ref }) => JSON.stringify([day, kind, ref]));
+  if (new Set(keys).size !== keys.length) throw Error('REPEATED_LINE');
+  return result;
+}
 function unique(keys: string[]) {
   if (new Set(keys).size !== keys.length) throw Error('DUPLICATE');
 }
@@ -189,7 +195,7 @@ export function normalize(book: Book) {
       rateBps: number(r, 'rateBps', 10000),
       dueDays: number(r, 'dueDays', 3650),
       graceDays: number(r, 'graceDays', 3650),
-      history: history.map((x) => movement(x, cutoff)),
+      history: movements(history, cutoff),
     };
   });
   const pumps = book.pumps.map((r) => {
@@ -225,7 +231,7 @@ export function normalize(book: Book) {
     accounts,
     pumps,
     suppliers,
-    archive: book.archive.map((r) => movement(r, cutoff, true)),
+    archive: movements(book.archive, cutoff, true),
   };
   if (!accounts.length && !pumps.length && !suppliers.length && !result.bankPaise && !result.cashPaise)
     throw Error('INPUT');

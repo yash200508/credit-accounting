@@ -98,6 +98,10 @@ begin
   if exists(select from jsonb_array_elements(item->'history') h where jsonb_typeof(h)<>'object') then
     raise exception 'BUNK_PAPER_ENTRY';
   end if;
+  if exists(select from jsonb_array_elements(item->'history') v
+            group by v->>'day',v->>'kind',btrim(v->>'ref') having count(*)>1) then
+    raise exception 'BUNK_PAPER_DUPLICATE';
+  end if;
   for movement in select value from jsonb_array_elements((item->'history')||'[null]'::jsonb)
   loop
     if movement='null'::jsonb then d:=cutoff;
@@ -255,6 +259,10 @@ begin
       then raise exception 'BUNK_PAPER_SUPPLIER'; end if;
     liabilities:=liabilities+(a->>'paise')::bigint;
   end loop;
+  if exists(select from jsonb_array_elements(doc->'archive') v
+            group by v->>'day',v->>'kind',btrim(v->>'ref') having count(*)>1) then
+    raise exception 'BUNK_PAPER_DUPLICATE';
+  end if;
   for a in select value from jsonb_array_elements(doc->'archive') loop
     perform app_private.paper_day(a->>'day',day_one);
     perform app_private.paper_number(a->'paise');

@@ -38,6 +38,15 @@ begin
   begin perform public.bunk('paper_review',payload);raise exception 'Manager accepted';
   exception when raise_exception then if sqlerrm<>'BUNK_FORBIDDEN' then raise;end if;end;
   perform set_config('request.jwt.claim.sub',owner_uid::text,true);
+  begin
+    perform public.bunk('paper_review',jsonb_set(payload,'{book,accounts,0,history}',
+      (item->'history')||jsonb_build_array((item#>'{history,1}')||'{"ref":" A.5.2 "}'::jsonb)));
+    raise exception 'Duplicate repayment accepted';
+  exception when raise_exception then if sqlerrm<>'BUNK_PAPER_DUPLICATE' then raise;end if;end;
+  begin
+    perform public.bunk('paper_review',jsonb_set(payload,'{book,archive}',(doc->'archive')||(doc->'archive')));
+    raise exception 'Duplicate archive accepted';
+  exception when raise_exception then if sqlerrm<>'BUNK_PAPER_DUPLICATE' then raise;end if;end;
   review:=public.bunk('paper_review',payload);
   if review->>'matched'<>'true' or (review->>'interest')::bigint<>300 or exists(select from public.customers where home_station_id=st)
     then raise exception 'Preview mismatch %',review; end if;

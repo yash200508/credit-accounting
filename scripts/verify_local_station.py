@@ -48,12 +48,10 @@ def with_test_phones(source):
     sms = sms.replace("enable_confirmations = false", "enable_confirmations = true", 1)
     code = secrets.randbelow(900000) + 100000
     register_code = secrets.randbelow(900000) + 100000
-    # The disposable loopback stack accepts only simulated phone signups.
+    # The CLI's auth.email.enable_signup switch controls the entire email
+    # provider, including sign-in of existing fixtures. Restrict inserts in the
+    # disposable database instead, keeping both login methods under test.
     prefix = prefix.replace("enable_signup = false", "enable_signup = true", 1)
-    email_start, email_marker, email = prefix.partition("[auth.email]\n")
-    if not email_marker:
-        raise RuntimeError("Missing email settings")
-    prefix = email_start + email_marker + email.replace("enable_signup = true", "enable_signup = false", 1)
     updated = (prefix + marker + sms + f'\n[auth.sms.test_otp]\n{TEST_PHONE} = "{code}"\n'
                + f'{REGISTER_PHONE} = "{register_code}"\n' + next_section + tail)
     prefix, marker, rest = updated.partition("[auth.sms.twilio]\n")
@@ -71,7 +69,7 @@ def validate_simulation(settings):
     auth = settings["auth"]
     sms = auth["sms"]
     if (settings["project_id"] != DATABASE.removeprefix("supabase_db_")
-            or not auth["enable_signup"] or auth["email"]["enable_signup"] or auth["enable_anonymous_sign_ins"]
+            or not auth["enable_signup"] or not auth["email"]["enable_signup"] or auth["enable_anonymous_sign_ins"]
             or not sms["enable_signup"] or not sms["enable_confirmations"]
             or sms.get("twilio") != PLACEHOLDER
             or any(isinstance(v, dict) and v.get("enabled") for k, v in sms.items() if k != "twilio")
@@ -317,6 +315,15 @@ def main():
     password = test_password()
     # Only activate passwordless, synthetic accounts in the throwaway stack.
     psql(f"""
+      create function public.ci_fixture_only() returns trigger language plpgsql as $$
+      begin
+        if new.phone is distinct from '{REGISTER_PHONE}' or nullif(new.email,'') is not null then
+          raise exception 'Only the synthetic registration number is allowed';
+        end if;
+        return new;
+      end; $$;
+      create trigger ci_restrict_signup before insert on auth.users
+        for each row execute function public.ci_fixture_only();
       create function public.ci_no_sms(event jsonb) returns jsonb language plpgsql as $$
       begin
         raise exception 'Delivery is forbidden in the simulation';
@@ -354,7 +361,8 @@ def main():
          DATABASE.replace("_db_", "_auth_")],
         text=True,
     )
-    if TEST_PHONE not in mapping or code not in mapping:
+    register_code = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["auth"]["sms"]["test_otp"][REGISTER_PHONE]
+    if any(value not in mapping for value in (TEST_PHONE, code, REGISTER_PHONE, register_code)):
         raise RuntimeError("Missing local simulated phone mapping")
     api("/auth/v1/otp", key, payload={"phone": phone, "create_user": False})
     verified = api("/auth/v1/verify", key, payload={"type": "sms", "phone": phone, "token": code})
